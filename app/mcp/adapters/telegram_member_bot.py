@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from app.mcp.adapters.telegram_hub import ExchangeFn, SendFn, TelegramHub
+from app.mcp.adapters.telegram_hub import ExchangeFn, SendFn, TelegramHub, check_safe_roles
 
 logger = logging.getLogger("mojo_assistant.telegram_member_bot")
 
@@ -119,13 +119,17 @@ def build_member_bots(resource_manager_factory: Optional[Callable[[], Any]] = No
     for name, cfg in load_member_bot_configs().items():
         if not cfg.get("enabled"):
             continue
+        if not cfg.get("routable_roles"):
+            raise ValueError(f"member bot {name!r}: config must set routable_roles (e.g. [\"paul\"])")
+        check_safe_roles(cfg["routable_roles"], roles.get, f"member bot {name!r} routable_roles")
+        check_safe_roles([cfg.get("agent", "")], roles.get, f"member bot {name!r} agent")
         holder: Dict[str, Any] = {}
 
         async def exchange(agent: str, session_id: str, text: str, cfg=cfg, holder=holder) -> Dict[str, Any]:
             if "rm" not in holder:
                 holder["rm"] = resource_manager_factory() if resource_manager_factory else None
             session = RoleChatSession(role_id=agent, session_id=session_id, mode=InteractionMode.MEMBER_HUB,
-                                      scheduler=scheduler, routable_roles=cfg.get("routable_roles") or [],
+                                      scheduler=scheduler, routable_roles=cfg["routable_roles"],
                                       route_brief=cfg.get("route_brief", ""))
             return await session.exchange(message=text, resource_manager=holder["rm"])
 

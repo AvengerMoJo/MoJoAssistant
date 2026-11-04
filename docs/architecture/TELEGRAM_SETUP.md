@@ -104,3 +104,12 @@ repo as a working, tested framework in case a future account makes it worth
 revisiting, but no further work is planned on it. See
 `~/.claude/projects/-home-alex-Development-Personal-MoJoAssistant/memory/project_wecom_module.md`
 for the original context.
+
+## Working channels: who Telegram may reach
+
+Two kinds of working bot talk to an assistant (not the notification adapter above):
+
+- **Owner hub** (`app/mcp/adapters/telegram_hub.py`): your own chat. Token `TELEGRAM_BOT_TOKEN`, chat id `TELEGRAM_OWNER_CHAT_ID`, config `~/.memory/config/telegram_hub.json`.
+- **Member bot** (`app/mcp/adapters/telegram_member_bot.py`): one fixed assistant for one other person, paired by a one-time link (`https://t.me/<bot>?start=<pair code>`). Config `~/.memory/config/telegram_member_bots.json` (template: `config/examples/telegram_member_bots.example.json`); the token and pair code are environment variables named by `key_var` and `pair_code_var`.
+
+**Protection rule (enforced at startup):** every Telegram assistant may hand work only to the roles in `routable_roles` (use `["paul"]`, the PM), and no role named in `routable_roles`, `agents`, or a member bot's `agent` may run commands (`exec`/`terminal` capability or a `coding_agent` executor). A bot whose config breaks the rule, or omits `routable_roles`, fails to start with the reason in the log. The PM starts coding work as a supervised job under the scheduler's gates; nothing on Telegram reaches a sandbox command directly.

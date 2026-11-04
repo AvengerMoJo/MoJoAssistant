@@ -40,6 +40,21 @@ ExchangeFn = Callable[[str, str, str], Awaitable[Dict[str, Any]]]  # (agent, ses
 SendFn = Callable[[str], Awaitable[None]]
 
 
+# A Telegram-facing assistant may only hand work to roles that cannot run commands themselves; the PM
+# role reviews the request and starts coding jobs under the scheduler's gates (sandbox, budget, branch rules).
+EXEC_CAPABILITIES = {"exec", "terminal"}
+
+
+def check_safe_roles(names: Optional[List[str]], get_role: Callable[[str], Optional[Dict[str, Any]]], what: str) -> None:
+    """Raise when a listed role is missing or can run commands (exec/terminal capability or a coding_agent executor)."""
+    for name in names or []:
+        role = get_role(name)
+        if role is None:
+            raise ValueError(f"telegram: {what} names {name!r}, which is not an available role")
+        if role.get("executor") == "coding_agent" or EXEC_CAPABILITIES & set(role.get("capabilities") or []):
+            raise ValueError(f"telegram: {what} names {name!r}, which can run commands; Telegram may reach only the PM role")
+
+
 def split_message(text: str, limit: int = MAX_MESSAGE_CHARS) -> List[str]:
     """Split on paragraph, then line, then hard boundaries so each part fits one Telegram message."""
     text = text.strip() or "(empty reply)"
@@ -280,10 +295,14 @@ def build_hub(resource_manager_factory: Optional[Callable[[], Any]] = None,
         if "rm" not in rm_holder:
             rm_holder["rm"] = resource_manager_factory() if resource_manager_factory else None
         session = RoleChatSession(role_id=agent, session_id=session_id, mode=InteractionMode.OWNER_HUB,
-                                  scheduler=scheduler, routable_roles=config.get("agents"))
+                                  scheduler=scheduler, routable_roles=config["routable_roles"])
         return await session.exchange(message=text, resource_manager=rm_holder["rm"])
 
     roles = RoleManager()
+    if config.get("routable_roles") is None:
+        raise ValueError("telegram hub: config must set routable_roles (the roles Telegram may hand work to, e.g. [\"paul\"])")
+    check_safe_roles(config["routable_roles"], roles.get, "routable_roles")
+    check_safe_roles(config.get("agents"), roles.get, "agents")
     return TelegramHub(
         token=os.getenv("TELEGRAM_BOT_TOKEN", ""), chat_id=os.getenv("TELEGRAM_OWNER_CHAT_ID", ""),
         config=config, state_path=Path(get_memory_subpath("state")) / "telegram_hub.json",

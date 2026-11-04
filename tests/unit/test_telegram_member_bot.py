@@ -118,3 +118,19 @@ def test_member_routing_goal_names_the_brief_and_passes_the_spec_gate(tmp_path, 
     task = scheduler.add_task.call_args[0][0]
     assert "BRIEF-SITE-REPO" in task.config["goal"] and "not the owner" in task.config["goal"]
     assert task.config["origin"]["channel"] == "member_hub"
+
+
+def test_telegram_may_reach_only_roles_that_cannot_run_commands():
+    import pytest
+    from app.mcp.adapters.telegram_hub import check_safe_roles
+    roles = {
+        "paul": {"capabilities": ["web", "memory", "orchestration", "knowledge", "file"]},
+        "popo": {"executor": "coding_agent", "capabilities": ["file", "exec", "terminal"]},
+        "shell": {"capabilities": ["exec"]},
+    }
+    check_safe_roles(["paul"], roles.get, "routable_roles")
+    for bad in ("popo", "shell"):
+        with pytest.raises(ValueError, match="can run commands"):
+            check_safe_roles([bad], roles.get, "routable_roles")
+    with pytest.raises(ValueError, match="not an available role"):
+        check_safe_roles(["ghost"], roles.get, "routable_roles")
