@@ -1634,6 +1634,18 @@ class CapabilityRegistry:
         if not role_id or not goal:
             return {"success": False, "error": "role_id and goal are required"}
 
+        # A role may be limited to named targets (role field dispatch_allowed_roles); no field = unrestricted.
+        caller = _cv_role_id.get()
+        if caller:
+            from app.roles.role_manager import RoleManager as _RM
+            caller_role = _RM().get(caller) or {}
+            allowed = caller_role.get("dispatch_allowed_roles")
+            if allowed is not None and role_id not in allowed:
+                return {
+                    "success": False,
+                    "error": f"Role '{caller}' may only dispatch to {allowed}; '{role_id}' is not allowed.",
+                }
+
         # Spec quality gate — reject vague or incomplete goals at the dispatch boundary
         if not args.get("force"):
             from app.scheduler.spec_qualifier import classify_goal
