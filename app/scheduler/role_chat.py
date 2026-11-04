@@ -331,6 +331,7 @@ class RoleChatSession:
         mode: InteractionMode = InteractionMode.DASHBOARD_CHAT,
         scheduler: Optional[Any] = None,
         routable_roles: Optional[List[str]] = None,
+        route_brief: str = "",
     ):
         self.role_id = role_id
         self.mode = mode
@@ -338,6 +339,7 @@ class RoleChatSession:
         self._max_data_scope: Optional[str] = (RoleManager().get(role_id) or {}).get("data_scope")
         self._scheduler = scheduler            # needed only by route_to_role
         self._routable_roles = routable_roles  # None = any existing role except this one
+        self._route_brief = route_brief        # member hub: what the routed assistant must know about this person's work
         self.session_id = (
             session_id
             or f"chat_{role_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -362,6 +364,7 @@ class RoleChatSession:
         session_type = {
             InteractionMode.OWNER_ONE_ON_ONE: "owner_one_on_one",
             InteractionMode.OWNER_HUB: "owner_hub",
+            InteractionMode.MEMBER_HUB: "member_hub",
         }.get(self.mode, "chat")
         return {
             "session_id": self.session_id,
@@ -765,13 +768,23 @@ class RoleChatSession:
                    if r != self.role_id]
         if target not in known or target not in allowed:
             return fail(f"cannot route to {target!r}", available=[r for r in allowed if r in known])
-        goal = (
-            f"Owner request, sent from the owner's phone through {self.role_id} (their personal assistant):\n"
-            f'"""\n{message}\n"""\n'
-            "Scope: handle this within your own role. If it belongs to another role, say which one instead of doing it.\n"
-            "Done when: you have replied to the owner with a clear answer or plan, or asked the owner one specific question.\n"
-            "Verify by: re-reading the request and checking that every point it raised is addressed in your reply."
-        )
+        if self.mode == InteractionMode.MEMBER_HUB:
+            goal = (
+                f"Request from a member (not the owner), sent through {self.role_id} on Telegram:\n"
+                f'"""\n{message}\n"""\n'
+                f"{self._route_brief}\n"
+                "Scope: handle this within your own role, as the brief says.\n"
+                "Done when: the request has been acted on as the brief says, or the owner has been asked one specific question.\n"
+                "Verify by: re-reading the request and checking that every point it raised is covered in what you report to the owner."
+            )
+        else:
+            goal = (
+                f"Owner request, sent from the owner's phone through {self.role_id} (their personal assistant):\n"
+                f'"""\n{message}\n"""\n'
+                "Scope: handle this within your own role. If it belongs to another role, say which one instead of doing it.\n"
+                "Done when: you have replied to the owner with a clear answer or plan, or asked the owner one specific question.\n"
+                "Verify by: re-reading the request and checking that every point it raised is addressed in your reply."
+            )
         spec = classify_goal(goal)
         if not spec.passed:
             return fail("spec_quality_gate", missing=spec.missing, feedback=spec.feedback)
@@ -781,7 +794,7 @@ class RoleChatSession:
             type=TaskType.INTERNAL_ASSIGNMENT,
             priority=TaskPriority.MEDIUM,
             config={"goal": goal, "role_id": target,
-                    "origin": {"channel": "owner_hub", "via": self.role_id, "session_id": self.session_id}},
+                    "origin": {"channel": self.mode.value, "via": self.role_id, "session_id": self.session_id}},
             # The 300 s scheduler default is too short for 10 rounds on a local model (~50 s each):
             # a routed task died at 313 s after 6 rounds with no answer.
             resources=TaskResources(max_iterations=10, max_duration_seconds=ROUTED_TASK_MAX_SECONDS),

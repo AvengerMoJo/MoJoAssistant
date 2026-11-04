@@ -1,0 +1,10 @@
+{
+  "cecilia": {
+    "enabled": false,
+    "agent": "cecilia",
+    "key_var": "CECILIA_TELEGRAM_BOT_TOKEN",
+    "pair_code_var": "CECILIA_TELEGRAM_PAIR_CODE",
+    "routable_roles": ["paul"],
+    "route_brief": "Context for the assistant that receives the request: what the person's work is, which repository, and how it must be done and reviewed."
+  }
+}

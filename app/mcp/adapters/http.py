@@ -227,6 +227,18 @@ class HTTPAdapter(ProtocolAdapter):
                 if self.logger:
                     self.logger.error("[telegram_hub] startup failed: %s", exc, exc_info=True)
 
+            # Telegram member bots: one fixed assistant for one non-owner person each (config-driven)
+            try:
+                from app.mcp.adapters.telegram_member_bot import build_member_bots
+                from app.scheduler.resource_pool import get_shared_resource_manager
+                self._telegram_member_bots = build_member_bots(
+                    lambda: get_shared_resource_manager(logger=self.logger), scheduler=_sched)
+                for _bot in self._telegram_member_bots:
+                    await _bot.start()
+            except Exception as exc:
+                if self.logger:
+                    self.logger.error("[telegram_member_bot] startup failed: %s", exc, exc_info=True)
+
             # Start Discord community bot if enabled
             if os.getenv("ENABLE_DISCORD_BOT", "false").lower() in ("true", "1", "yes"):
                 token = os.getenv("DISCORD_BOT_TOKEN", "").strip()

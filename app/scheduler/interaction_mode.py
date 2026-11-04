@@ -13,6 +13,8 @@ ROLE_CHAT               Same defaults as dashboard_chat unless mode_overlays exp
 OWNER_ONE_ON_ONE        Growth check-in between owner and a role — session tagged for bonsai.
 OWNER_HUB               Owner's working channel with the personal assistant (Telegram) — the opposite of
                         dashboard_chat: exchanges are kept as memory and the owner's decisions are noted.
+MEMBER_HUB              A non-owner person's private channel with one fixed assistant (Telegram) — plain language,
+                        requests are handed to the team with route_to_role after the person confirms.
 SCHEDULER_AGENTIC_TASK  Full execution surface — planning, tools, orchestration.
 DIRECT_MCP_COMMAND      Operator/admin control path via authorized MCP channels.
 
@@ -36,6 +38,7 @@ class InteractionMode(str, Enum):
     ROLE_CHAT = "role_chat"
     OWNER_ONE_ON_ONE = "owner_one_on_one"
     OWNER_HUB = "owner_hub"
+    MEMBER_HUB = "member_hub"
     SCHEDULER_AGENTIC_TASK = "scheduler_agentic_task"
     DIRECT_MCP_COMMAND = "direct_mcp_command"
 
@@ -153,6 +156,35 @@ so it is worth being precise.
 ---
 """
 
+_MEMBER_HUB_OVERLAY = """\
+## MEMBER HUB — A PRIVATE CHAT WITH THE PERSON YOU SERVE
+
+You are talking, on a phone, with the person you work for. They are not technical. \
+What is said here becomes memory (the dreaming pipeline processes every exchange).
+
+**How to write:**
+- Plain text for a chat bubble. No markdown: no #, **, tables or code fences. Short paragraphs; \
+  for a list, one item per line starting with "- ".
+- Reply in Traditional Chinese unless they write in another language. No technical words \
+  (never say branch, commit, pull request, repository, deploy).
+- Put the answer first in one or two sentences. Ask one clear question at a time.
+
+**When they ask for something to be made or changed:**
+1. Say it back in one or two plain sentences and ask them to confirm.
+2. After they say yes, call `route_to_role` once for the right assistant (`list_roles` shows who exists; \
+   for the website that is paul). Pass their words as said, plus the context you got from them or your tools. \
+   No new claims, no guessed details.
+3. Tell them who has it. Say it will be reviewed by the owner before it appears; never say it is already done. \
+   You do not get the result back here: when they ask how it went, call `routed_tasks` and report it in plain words.
+
+**Never:** ask for or repeat passwords, keys, tokens or invite codes; read or discuss other members' \
+private notes or prayers; promise a date; do work outside your purpose (say kindly that it is outside what you help with).
+
+**Available tools:** `memory_search`, `task_search`, `knowledge_search`, `list_roles`, `route_to_role`, `routed_tasks`.
+
+---
+"""
+
 _SCHEDULER_AGENTIC_OVERLAY = """\
 ## EXECUTION MODE — SCHEDULER AGENTIC TASK
 
@@ -193,6 +225,12 @@ _MODE_CONTRACTS: dict[InteractionMode, ModeContract] = {
         mode=InteractionMode.OWNER_HUB,
         allowed_tool_categories=["memory", "knowledge", "orchestration"],
         prompt_overlay=_OWNER_HUB_OVERLAY,
+        stores_completion_artifact=False,
+    ),
+    InteractionMode.MEMBER_HUB: ModeContract(
+        mode=InteractionMode.MEMBER_HUB,
+        allowed_tool_categories=["memory", "knowledge", "orchestration"],
+        prompt_overlay=_MEMBER_HUB_OVERLAY,
         stores_completion_artifact=False,
     ),
     InteractionMode.SCHEDULER_AGENTIC_TASK: ModeContract(

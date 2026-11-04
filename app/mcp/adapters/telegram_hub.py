@@ -163,16 +163,19 @@ class TelegramHub:
             result = await self._exchange(agent, session_id, text)
         except Exception as e:
             logger.error("[telegram_hub] exchange with %s failed: %s", agent, e, exc_info=True)
-            await send(f"{agent} could not answer: {type(e).__name__}: {e}")
+            await send(self._failure_text(agent, f"{type(e).__name__}: {e}"))
             return
         if result.get("error"):
-            await send(f"{agent} could not answer: {result['error']}")
+            await send(self._failure_text(agent, result["error"]))
             return
         if result.get("model"):
             self._state["model"] = result["model"]
             self._save_state()
         for part in split_message(to_plain_text(result.get("response") or "")):
             await send(part)
+
+    def _failure_text(self, agent: str, reason: str) -> str:
+        return f"{agent} could not answer: {reason}"
 
     async def _command(self, text: str, send: SendFn) -> None:
         cmd, _, arg = text.partition(" ")
@@ -219,7 +222,7 @@ class TelegramHub:
         try:
             return await asyncio.get_event_loop().run_in_executor(None, call)
         except Exception as e:
-            logger.warning("[telegram_hub] %s failed: %s", method, e)
+            logger.warning("[telegram_hub] %s failed: %s (bot %s)", method, e, getattr(self, "_label", "owner"))
             return None
 
     async def _send(self, text: str) -> None:
@@ -241,7 +244,8 @@ class TelegramHub:
                 for update in resp.get("result", []):
                     self._state["offset"] = update["update_id"] + 1
                     self._save_state()
-                    await self._api("sendChatAction", {"chat_id": self._chat_id, "action": "typing"})
+                    if self._chat_id:
+                        await self._api("sendChatAction", {"chat_id": self._chat_id, "action": "typing"})
                     await self.handle_update(update, self._send)
             except asyncio.CancelledError:
                 return
