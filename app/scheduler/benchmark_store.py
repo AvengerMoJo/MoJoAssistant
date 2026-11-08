@@ -338,12 +338,13 @@ class BenchmarkStore:
 
         # Current priorities from live pool
         current = _get_current_priorities()
+        pinned = _get_pinned_priority_ids()
         updates: Dict[str, int] = {}
 
         # Assign priorities 1..N in score order, preserving gaps
         for rank, s in enumerate(stats, start=1):
             current_p = current.get(s.resource_id)
-            if current_p is None:
+            if current_p is None or s.resource_id in pinned:
                 continue
             # Only suggest if rank implies a different priority than current
             # Use rank * 2 so there's room between entries for manual resources
@@ -536,6 +537,16 @@ def _get_current_priorities() -> Dict[str, int]:
         }
     except Exception:
         return {}
+
+
+def _get_pinned_priority_ids() -> set:
+    """Resources whose `priority` the owner pinned in config; the AutoTuner leaves them alone."""
+    try:
+        from app.scheduler.resource_pool import get_shared_resource_manager
+        rm = get_shared_resource_manager()
+        return {rid for rid, res in rm._resources.items() if getattr(res, "priority_pinned", False)}
+    except Exception:
+        return set()
 
 
 def _recover_goal_from_log(

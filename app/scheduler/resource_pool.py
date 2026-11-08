@@ -107,6 +107,8 @@ class LLMResource:
     model: str
     tier: ResourceTier
     priority: int = 1
+    # True: the owner set `priority` by hand; the daily AutoTuner must not rewrite it.
+    priority_pinned: bool = False
     enabled: bool = True
     api_key: Optional[str] = field(default=None, repr=False)
     api_key_env: Optional[str] = None
@@ -695,6 +697,7 @@ class ResourceManager:
             model=conf.get("model", ""),
             tier=self._parse_tier(conf.get("tier", "free")),
             priority=conf.get("priority", 1),
+            priority_pinned=bool(conf.get("priority_pinned", False)),
             size_gb=conf.get("size_gb"),
             vram_gb=conf.get("vram_gb"),
             task_types=conf.get("task_types", []),
