@@ -322,6 +322,10 @@ class Scheduler:
                 if (self.tick_count == 1 or self.tick_count % 5 == 0) and not self._probing_resources:
                     asyncio.create_task(self._probe_resources_and_notify(), name="resource-probe")
 
+                # Daily: refresh public model metadata and re-apply real context/output limits
+                if self.tick_count == 2 or (self.tick_count % 1440 == 0 and self.tick_count > 0):
+                    asyncio.create_task(asyncio.to_thread(self._refresh_model_limits), name="model-limits")
+
                 # Daily AutoTuner: analyze benchmark log and update resource priorities
                 # 1440 ticks × 60s = 24 hours. Only runs when enough data has accumulated.
                 if self.tick_count % 1440 == 0 and self.tick_count > 0:
@@ -1004,6 +1008,15 @@ class Scheduler:
             tmp.replace(path)
         except Exception as e:
             self._log(f"Watchdog check failed: {type(e).__name__}: {e}", "error")
+
+    def _refresh_model_limits(self) -> None:
+        """Refresh public model metadata and re-apply real context/output limits (runs in a thread)."""
+        try:
+            from app.scheduler.resource_pool import get_shared_resource_manager
+            changed = get_shared_resource_manager().apply_registry_limits(refresh=True)
+            self._log(f"model limits refreshed; {len(changed)} resource(s) changed: {changed}")
+        except Exception as e:
+            self._log(f"model limits refresh failed: {e}", "error")
 
     async def _probe_resources_and_notify(self) -> None:
         """Probe resource endpoints and tell the user about failures, recoveries and new resources.

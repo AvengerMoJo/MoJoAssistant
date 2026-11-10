@@ -115,6 +115,9 @@ class LLMResource:
     context_limit: int = 32768
     output_limit: int = 8192
     input_limit: Optional[int] = None  # explicit per-request input cap (e.g. free-tier APIs)
+    # Where context/output limits came from: "config" (written in resource_pool.json), or
+    # "registry" (live model metadata from the public registry; overrides the written numbers).
+    limits_source: str = "config"
     description: str = ""
     account_group: Optional[str] = None
     capabilities: List[str] = field(default_factory=list)
@@ -427,6 +430,42 @@ class ResourceManager:
             self._log("resource_pool.json not found, falling back to llm_config.json (legacy format)", "warning")
             self._parse_legacy_resources(data)
             self._auto_sync_local_servers(data)
+        self.apply_registry_limits()
+
+    def apply_registry_limits(self, refresh: bool = False) -> List[str]:
+        """Replace the written context/output limits of API resources with the model's real ones.
+
+        resource_pool.json numbers go stale (a 128k/8k entry for a 1M-context model made dreaming spend
+        its whole output budget on reasoning). Hosted-API resources take the public registry's values
+        unless `"limits_source": "config"` pins the written ones; local servers keep theirs (the loaded
+        window, not the model's maximum). A model the registry does not know keeps the written numbers
+        and is logged. Output is capped at top-level `registry_output_cap` (default 65536) because a
+        registry maximum can be near the whole window. Returns the resource ids changed."""
+        registry = get_registry()
+        if refresh:
+            registry.get_or_refresh()
+        cap = int((self._loaded_config or {}).get("registry_output_cap", 65536))
+        changed = []
+        for r in self._resources.values():
+            if r.type != "api" or r.limits_source == "config":
+                continue
+            spec = registry.lookup(r.model, r.provider)
+            if not spec or not spec.context_limit:
+                if registry.size():
+                    self._log(f"model limits: no registry entry for {r.id} ({r.provider}/{r.model}); "
+                              f"keeping written {r.context_limit}/{r.output_limit}", "warning")
+                continue
+            ctx = spec.context_limit
+            out = min(spec.output_limit or r.output_limit, cap, ctx)
+            if (ctx, out) != (r.context_limit, r.output_limit) or r.limits_source != "registry":
+                if (ctx, out) != (r.context_limit, r.output_limit):
+                    self._log(f"model limits: {r.id} context {r.context_limit}->{ctx}, output {r.output_limit}->{out} "
+                              f"(registry {spec.source})")
+                    changed.append(r.id)
+                r.context_limit, r.output_limit = ctx, out
+                r.input_limit = spec.input_limit if r.input_limit is None else r.input_limit
+            r.limits_source = "registry"
+        return changed
 
     NETWORK_SCOPES = ("local", "lan", "tailnet", "public")
 
@@ -728,6 +767,7 @@ class ResourceManager:
             context_limit=conf.get("context_limit", 32768),
             output_limit=conf.get("output_limit", 8192),
             input_limit=conf.get("input_limit"),
+            limits_source=("config" if conf.get("limits_source") == "config" else "auto"),
             description=conf.get("description", ""),
             account_group=conf.get("account_group"),
             capabilities=conf.get("capabilities", []),

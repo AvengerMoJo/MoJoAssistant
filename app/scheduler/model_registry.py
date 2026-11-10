@@ -45,6 +45,9 @@ OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 FETCH_TIMEOUT_S = 15
 DEFAULT_TTL_HOURS = 24
 
+# Provider names in resource_pool.json that differ from the registry's publisher prefix.
+_PROVIDER_ALIASES = {"zai": "z-ai", "glm": "z-ai", "gemini": "google"}
+
 # ---------------------------------------------------------------------------
 # Data model
 # ---------------------------------------------------------------------------
@@ -184,11 +187,14 @@ class ModelRegistryCache:
     # Public API
     # ------------------------------------------------------------------
 
-    def lookup(self, model_id: str) -> Optional[ModelSpec]:
+    def lookup(self, model_id: str, provider: Optional[str] = None) -> Optional[ModelSpec]:
         """
         Return ModelSpec for the given model_id, or None if unknown.
 
-        Tries several normalised key variants (see _candidate_keys).
+        Tries several normalised key variants (see _candidate_keys). A bare API model name
+        ("glm-5.3-flash") is also matched against "<provider>/<name>" keys and then against
+        "<anything>/<name>" keys, but only when every such key agrees on the limits; an
+        ambiguous name is reported as unknown rather than guessed.
         Does NOT auto-refresh — call get_or_refresh() first if you want
         freshness guarantees.
         """
@@ -196,6 +202,18 @@ class ModelRegistryCache:
             spec = self._index.get(key)
             if spec:
                 return spec
+        norm = _normalise(model_id)
+        if "/" in norm:
+            return None
+        if provider:
+            prov = _PROVIDER_ALIASES.get(provider.lower(), provider.lower())
+            spec = self._index.get(f"{prov}/{norm}")
+            if spec:
+                return spec
+        matches = [v for k, v in self._index.items() if k.endswith("/" + norm)]
+        if matches and all((m.context_limit, m.output_limit) == (matches[0].context_limit, matches[0].output_limit)
+                           for m in matches):
+            return matches[0]
         return None
 
     def get_or_refresh(self) -> "ModelRegistryCache":
@@ -216,6 +234,11 @@ class ModelRegistryCache:
 
         # Merge: LiteLLM base, OpenRouter overrides (more precise for OR models)
         merged = {**litellm, **openrouter}
+        if not merged:
+            # Both sources failed: keep the entries we already have instead of wiping them.
+            logger.error("model_registry: refresh got nothing from LiteLLM or OpenRouter; keeping %d cached entries",
+                         len(self._index))
+            return 0
         self._index = merged
         self._loaded_at = time.time()
         self._save_to_disk()
