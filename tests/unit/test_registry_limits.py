@@ -59,3 +59,13 @@ class RegistryLimitsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DreamingBudgetReachesProviderTest(unittest.TestCase):
+    def test_payload_uses_budget_above_client_default_cap(self):
+        from app.llm.unified_client import UnifiedLLMClient
+        p = UnifiedLLMClient._build_payload([{"role": "user", "content": "x"}], "m", 32000, "openai",
+                                            max_tokens_cap=32000)
+        self.assertEqual(p["max_tokens"], 32000)
+        p = UnifiedLLMClient._build_payload([{"role": "user", "content": "x"}], "m", 32000, "openai")
+        self.assertEqual(p["max_tokens"], 16000)  # the default cap is what dreaming must override

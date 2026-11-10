@@ -123,6 +123,8 @@ class ResourcePoolLLMInterface:
             "model": resource.model,
             "api_key": resource.api_key,
             "output_limit": config_max_tokens,
+            # The client's own 16000 sanity cap would silently clamp the configured dreaming budget.
+            "max_tokens_cap": config_max_tokens,
             "message_format": "openai",
             "provider": resource.provider,
             "timeout": self._timeout,
