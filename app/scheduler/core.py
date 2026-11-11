@@ -1210,33 +1210,42 @@ class Scheduler:
             except Exception:
                 pass  # fall back to the naive serialization already in conversation_text
 
-            dreaming_task = Task(
-                id=dreaming_task_id,
-                type=TaskType.DREAMING,
-                priority=TaskPriority.LOW,
-                config={
-                    "conversation_id": f"sessions/session_{task.id}",
-                    "conversation_text": conversation_text,
-                    "quality_level": "basic",
-                    "source": "task_output",  # not the owner's own chat: dreaming.scopes.task_output applies
-                    "role_id": role_id,  # role-scope the session memory
-                    "metadata": {
-                        "source": "session_compaction",
-                        "original_task_id": task.id,
-                        "role_id": role_id,
-                        "goal": goal,
-                        "final_answer": final_answer[:500] if final_answer else None,
-                        "message_count": iterations,
+            from app.config.config_loader import load_layered_json_config
+            from app.scheduler.dreaming_input import split_for_dreaming
+            max_chars = int(((load_layered_json_config("config/scheduler_config.json") or {})
+                             .get("dreaming") or {}).get("max_input_chars", 24000))
+            parts = split_for_dreaming(conversation_text, max_chars)
+            for n, part in enumerate(parts, 1):
+                suffix = "" if n == 1 else f"_p{n}"
+                part_id = f"{dreaming_task_id}{suffix}"
+                dreaming_task = Task(
+                    id=part_id,
+                    type=TaskType.DREAMING,
+                    priority=TaskPriority.LOW,
+                    config={
+                        "conversation_id": f"sessions/session_{task.id}{suffix}",
+                        "conversation_text": part,
+                        "quality_level": "basic",
+                        "source": "task_output",  # not the owner's own chat: dreaming.scopes.task_output applies
+                        "role_id": role_id,  # role-scope the session memory
+                        "metadata": {
+                            "source": "session_compaction",
+                            "original_task_id": task.id,
+                            "role_id": role_id,
+                            "goal": goal,
+                            "final_answer": final_answer[:500] if final_answer else None,
+                            "message_count": iterations,
+                            "part": n,
+                            "parts": len(parts),
+                        },
                     },
-                },
-                description=f"Session compaction for task {task.id}",
-                created_by="system",
-            )
-
-            if self.queue.add(dreaming_task):
-                self._log(f"Scheduled dreaming task {dreaming_task_id} for agentic task {task.id}")
-            else:
-                self._log(f"Dreaming task {dreaming_task_id} already exists", "debug")
+                    description=f"Session compaction for task {task.id} (part {n}/{len(parts)})",
+                    created_by="system",
+                )
+                if self.queue.add(dreaming_task):
+                    self._log(f"Scheduled dreaming task {part_id} for agentic task {task.id} (part {n}/{len(parts)})")
+                else:
+                    self._log(f"Dreaming task {part_id} already exists", "debug")
 
             # Queue atomic fact extraction if the final answer is a substantial report
             MIN_REPORT_LENGTH = 500  # chars — skip trivial or empty outputs
