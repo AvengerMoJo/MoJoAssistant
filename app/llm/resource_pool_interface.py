@@ -52,6 +52,7 @@ class ResourcePoolLLMInterface:
         timeout_seconds: float = 900.0,
         max_data_scope: str = "own_network",
         queue_wait_seconds: float = 3600.0,
+        resource_id: Optional[str] = None,
     ) -> None:
         """
         Args:
@@ -70,6 +71,9 @@ class ResourcePoolLLMInterface:
         # owner's own machines/network unless dreaming.max_data_scope says so.
         self._max_data_scope = max_data_scope
         self._queue_wait = queue_wait_seconds
+        # dreaming.resource_id: run dreaming on this one resource (e.g. a non-thinking or local model).
+        # If it cannot take the call the run fails; no other resource is substituted.
+        self._resource_id = resource_id
 
     def generate_response(self, query: str, context: Optional[str] = None) -> str:
         """
@@ -105,7 +109,15 @@ class ResourcePoolLLMInterface:
         # (~3 chars/token is deliberately pessimistic for mixed text and JSON).
         fit = {"min_context": len(query) // 3 + self._max_tokens, "min_output": self._min_output,
                "max_data_scope": self._max_data_scope}
-        if self._tier_preference:
+        if self._resource_id:
+            resource = self._rm.acquire_by_id(self._resource_id)
+            if resource is None:
+                raise DreamingLLMError(f"dreaming.resource_id {self._resource_id!r} is not available "
+                                       "(missing, disabled, rate-limited or unreachable); no other resource was tried")
+            if resource.context_limit < fit["min_context"] or resource.output_limit < fit["min_output"]:
+                raise DreamingLLMError(f"{resource.id} is too small for this call (context {resource.context_limit} < "
+                                       f"{fit['min_context']} or output {resource.output_limit} < {fit['min_output']})")
+        elif self._tier_preference:
             from app.scheduler.resource_pool import ResourceTier as RT
             tiers = [RT(t) if isinstance(t, str) else t for t in self._tier_preference]
             resource = self._rm.acquire(tier_preference=tiers, **fit)

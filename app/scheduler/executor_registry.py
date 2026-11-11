@@ -196,7 +196,8 @@ class ExecutorContext:
                                                 min_output_tokens=int(dreaming_cfg.get("min_output_tokens", 0)),
                                                 timeout_seconds=float(dreaming_cfg.get("llm_timeout_seconds", 900)),
                                                 max_data_scope=scope,
-                                                queue_wait_seconds=float(dreaming_cfg.get("queue_wait_seconds", 3600)))
+                                                queue_wait_seconds=float(dreaming_cfg.get("queue_wait_seconds", 3600)),
+                                                resource_id=dreaming_cfg.get("resource_id"))
         except ValueError:
             raise  # a bad dreaming scope/limit in config must fail the run, not quietly use another LLM path
         except Exception as e:

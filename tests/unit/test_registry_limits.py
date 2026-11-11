@@ -69,3 +69,23 @@ class DreamingBudgetReachesProviderTest(unittest.TestCase):
         self.assertEqual(p["max_tokens"], 32000)
         p = UnifiedLLMClient._build_payload([{"role": "user", "content": "x"}], "m", 32000, "openai")
         self.assertEqual(p["max_tokens"], 16000)  # the default cap is what dreaming must override
+
+
+class DreamingResourcePinTest(unittest.TestCase):
+    def _run(self, rm):
+        import asyncio
+        from app.llm.resource_pool_interface import ResourcePoolLLMInterface, DreamingLLMError
+        llm = ResourcePoolLLMInterface(rm, max_tokens=1000, resource_id="pinned")
+        with self.assertRaises(DreamingLLMError) as cm:
+            asyncio.run(llm._generate("hello"))
+        return str(cm.exception)
+
+    def test_unavailable_pinned_resource_fails_without_fallback(self):
+        rm = SimpleNamespace(acquire_by_id=lambda rid: None,
+                             acquire=lambda **k: self.fail("must not fall back to the pool"))
+        self.assertIn("no other resource was tried", self._run(rm))
+
+    def test_too_small_pinned_resource_fails(self):
+        small = SimpleNamespace(id="pinned", context_limit=10, output_limit=10)
+        rm = SimpleNamespace(acquire_by_id=lambda rid: small)
+        self.assertIn("too small", self._run(rm))
