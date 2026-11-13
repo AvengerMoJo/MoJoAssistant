@@ -157,6 +157,7 @@ class UnifiedLLMClient:
         message_format: str,
         tools: Optional[List[Dict]] = None,
         max_tokens_cap: int = 16000,
+        extra_payload: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         if message_format == "anthropic":
             system = next((m["content"] for m in messages if m["role"] == "system"), None)
@@ -186,6 +187,13 @@ class UnifiedLLMClient:
                 # Most OpenAI-compatible backends honour this; local servers
                 # that ignore it are covered by the dedup in _execute_tool_calls.
                 payload["parallel_tool_calls"] = False
+        if extra_payload:
+            # Per-call request fields chosen by the prompt profile (response_format, a provider's
+            # reasoning switch ...). They may not replace the model, the messages or the token limit.
+            clash = {"model", "messages", "max_tokens"} & set(extra_payload)
+            if clash:
+                raise ValueError(f"extra_payload may not set {sorted(clash)}")
+            payload.update(extra_payload)
         return payload
 
     @staticmethod
@@ -235,7 +243,8 @@ class UnifiedLLMClient:
             url = f"{base_url}/chat/completions"
 
         payload = self._build_payload(messages, model, output_limit, message_format, tools,
-                                       int(resource_config.get("max_tokens_cap", 16000)))
+                                       int(resource_config.get("max_tokens_cap", 16000)),
+                                       extra_payload=resource_config.get("extra_payload"))
 
         # Read timeout from resource_config; 0 means no timeout (for thinking models)
         config_timeout = resource_config.get("timeout", 300)
@@ -277,7 +286,8 @@ class UnifiedLLMClient:
         headers = self._build_headers(resource_config)
 
         payload = self._build_payload(messages, model, output_limit, message_format, tools=tools,
-                                       max_tokens_cap=int(resource_config.get("max_tokens_cap", 16000)))
+                                       max_tokens_cap=int(resource_config.get("max_tokens_cap", 16000)),
+                                       extra_payload=resource_config.get("extra_payload"))
         payload["stream"] = True
 
         # completions_path overrides the default suffix for providers with a
@@ -379,7 +389,8 @@ class UnifiedLLMClient:
             url = f"{base_url}/chat/completions"
 
         payload = self._build_payload(messages, model, output_limit, message_format, tools,
-                                       int(resource_config.get("max_tokens_cap", 16000)))
+                                       int(resource_config.get("max_tokens_cap", 16000)),
+                                       extra_payload=resource_config.get("extra_payload"))
 
         timeout = resource_config.get("timeout", 300)
         response = req.post(url, headers=headers, json=payload, timeout=timeout)

@@ -81,11 +81,11 @@ class DreamingResourcePinTest(unittest.TestCase):
         return str(cm.exception)
 
     def test_unavailable_pinned_resource_fails_without_fallback(self):
-        rm = SimpleNamespace(acquire_by_id=lambda rid: None,
+        rm = SimpleNamespace(_resources={}, acquire_by_id=lambda rid: None,
                              acquire=lambda **k: self.fail("must not fall back to the pool"))
         self.assertIn("no other resource was tried", self._run(rm))
 
     def test_too_small_pinned_resource_fails(self):
-        small = SimpleNamespace(id="pinned", context_limit=10, output_limit=10)
-        rm = SimpleNamespace(acquire_by_id=lambda rid: small)
+        small = SimpleNamespace(id="pinned", type="api", provider="p", traits={}, context_limit=10, output_limit=10)
+        rm = SimpleNamespace(_resources={"pinned": small}, acquire_by_id=lambda rid: small)
         self.assertIn("too small", self._run(rm))

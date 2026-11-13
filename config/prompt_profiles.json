@@ -1,0 +1,15 @@
+{
+  "_comment": "How to ask a kind of connection for a kind of task. match: resource traits (type, provider, resource_id, and anything under a resource's 'traits' such as thinking or structured_output) plus task_class ('memory.dreaming.*' matches the class and everything under it). set: response_format ('schema' sends the task's JSON schema), extra_payload, prompt_suffix, exclude (reason: the resource is not offered). Personal overrides go in ~/.memory/config/prompt_profiles.json; a profile there with the same id replaces this one.",
+  "profiles": [
+    {
+      "id": "dreaming-skips-always-thinking",
+      "match": {"task_class": "memory.dreaming.*", "thinking": "always"},
+      "set": {"exclude": "a model that always reasons spends the whole output budget on reasoning before it writes the JSON (glm_5_2, 2026-11-11: 31,998 of 32,000 tokens)"}
+    },
+    {
+      "id": "schema-constrained-json",
+      "match": {"task_class": "memory.dreaming.*", "structured_output": "json_schema"},
+      "set": {"response_format": "schema"}
+    }
+  ]
+}

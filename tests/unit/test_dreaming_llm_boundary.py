@@ -9,11 +9,13 @@ from app.llm.resource_pool_interface import DreamingLLMError, ResourcePoolLLMInt
 
 class Res:
     id, base_url, model, api_key, provider, output_limit = "ornith", "http://x", "m", "k", "lmstudio", 1000
+    type, traits = "local", {}
 
 
 class RM:
     def __init__(self, busy=False):
         self.acquired, self.slots, self.usage, self.busy = [], [], [], busy
+        self._resources = {}
 
     def acquire(self, **kw):
         self.acquired.append(kw)

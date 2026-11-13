@@ -118,6 +118,9 @@ class LLMResource:
     # Where context/output limits came from: "config" (written in resource_pool.json), or
     # "registry" (live model metadata from the public registry; overrides the written numbers).
     limits_source: str = "config"
+    # What the connection can do, for prompt_profiles matching: {"thinking": "always|optional|none",
+    # "structured_output": "json_schema|json_object|none", ...}. Free-form; written in resource_pool.json.
+    traits: Dict[str, str] = field(default_factory=dict)
     description: str = ""
     account_group: Optional[str] = None
     capabilities: List[str] = field(default_factory=list)
@@ -768,6 +771,7 @@ class ResourceManager:
             output_limit=conf.get("output_limit", 8192),
             input_limit=conf.get("input_limit"),
             limits_source=("config" if conf.get("limits_source") == "config" else "auto"),
+            traits=dict(conf.get("traits") or {}),
             description=conf.get("description", ""),
             account_group=conf.get("account_group"),
             capabilities=conf.get("capabilities", []),
