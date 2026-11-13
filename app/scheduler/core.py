@@ -1214,6 +1214,18 @@ class Scheduler:
             from app.scheduler.dreaming_input import split_for_dreaming
             max_chars = int(((load_layered_json_config("config/scheduler_config.json") or {})
                              .get("dreaming") or {}).get("max_input_chars", 24000))
+            pinned_id = ((load_layered_json_config("config/scheduler_config.json") or {})
+                         .get("dreaming") or {}).get("resource_id")
+            if pinned_id:
+                # The pinned connection's profile may allow less text per call than the global limit.
+                from app.scheduler.prompt_profiles import resolve_call_profile
+                from app.scheduler.resource_pool import get_shared_resource_manager
+                pinned = get_shared_resource_manager()._resources.get(pinned_id)
+                if pinned is None:
+                    raise ValueError(f"dreaming.resource_id {pinned_id!r} is not a configured resource")
+                limit = resolve_call_profile(pinned, "memory.dreaming.chunk").max_input_chars
+                if limit:
+                    max_chars = min(max_chars, limit)
             parts = split_for_dreaming(conversation_text, max_chars)
             for n, part in enumerate(parts, 1):
                 suffix = "" if n == 1 else f"_p{n}"

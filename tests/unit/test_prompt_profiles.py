@@ -87,3 +87,14 @@ class InterfaceExclusionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MaxInputCharsTest(unittest.TestCase):
+    def test_resolved_per_connection_and_validated(self):
+        profiles = [{"id": "small", "match": {"resource_id": "slow", "task_class": "memory.dreaming.*"},
+                     "set": {"max_input_chars": 6000}}]
+        self.assertEqual(pp.resolve_call_profile(res("slow"), "memory.dreaming.chunk", profiles).max_input_chars, 6000)
+        self.assertIsNone(pp.resolve_call_profile(res("fast"), "memory.dreaming.chunk", profiles).max_input_chars)
+        for bad in (0, -5, "6000", True, 1.5):
+            with self.assertRaises(ValueError):
+                pp._validate([{"id": "x", "match": {}, "set": {"max_input_chars": bad}}])

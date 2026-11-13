@@ -8,6 +8,9 @@ A connection is described by traits (type, provider, and whatever the resource c
   extra_payload    request fields added as they are (a provider's reasoning switch ...)
   prompt_suffix    text appended to the prompt
   exclude          reason string: the resource is not offered for this task class
+  max_input_chars  most conversation text one call should carry to this connection; long sessions are
+                   split into several tasks of at most this size (measured per connection, e.g. a
+                   reasoning model that finishes 6,000 characters but not 24,000)
 
 Layers (later wins): config/prompt_profiles.json, then ~/.memory/config/prompt_profiles.json. Every
 matching profile applies, least specific first; a more specific one overrides keys of a less specific
@@ -19,7 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from app.config.config_loader import load_layered_json_config
 
 CONFIG_NAME = "config/prompt_profiles.json"
-SET_KEYS = {"response_format", "extra_payload", "prompt_suffix", "exclude"}
+SET_KEYS = {"response_format", "extra_payload", "prompt_suffix", "exclude", "max_input_chars"}
 RESERVED_MATCH = {"task_class"}
 
 
@@ -39,6 +42,9 @@ def _validate(profiles: Any) -> List[Dict[str, Any]]:
             raise ValueError(f"{CONFIG_NAME}: profile {p['id']!r} sets unknown keys {sorted(unknown)}; allowed {sorted(SET_KEYS)}")
         if p["set"].get("response_format") not in (None, "schema"):
             raise ValueError(f"{CONFIG_NAME}: profile {p['id']!r} response_format must be 'schema' or null")
+        mic = p["set"].get("max_input_chars")
+        if mic is not None and (isinstance(mic, bool) or not isinstance(mic, int) or mic <= 0):
+            raise ValueError(f"{CONFIG_NAME}: profile {p['id']!r} max_input_chars must be a positive whole number or null")
         if not isinstance(p["set"].get("extra_payload") or {}, dict):
             raise ValueError(f"{CONFIG_NAME}: profile {p['id']!r} extra_payload must be an object")
     return profiles
@@ -83,6 +89,7 @@ class CallProfile:
     extra_payload: Dict[str, Any] = field(default_factory=dict)
     prompt_suffix: Optional[str] = None
     exclude: Optional[str] = None
+    max_input_chars: Optional[int] = None
     applied: List[str] = field(default_factory=list)  # profile ids, least specific first
 
     def request_fields(self, schema: Optional[Dict[str, Any]], schema_name: str = "reply") -> Dict[str, Any]:
