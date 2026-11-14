@@ -28,6 +28,10 @@ async def _run_pipeline_off_loop(coro):
     return await asyncio.to_thread(asyncio.run, coro)
 
 
+# Indexing clusters into the knowledge base embeds each one synchronously (33 clusters stalled the
+# loop for 80.9s on 2026-11-13), so it goes through asyncio.to_thread at the call sites below.
+
+
 class DreamingHandler(TaskHandler):
     async def execute(self, task: Task, ctx: ExecutorContext) -> TaskResult:
         ctx.log(f"Dreaming task {task.id} - processing conversation")
@@ -179,7 +183,8 @@ class DreamingHandler(TaskHandler):
                     self._commit_global_watermark(auto_metadata["watermark_candidate"])
 
                 if ctx._memory_service:
-                    indexed = self._index_clusters_to_knowledge_base(
+                    indexed = await asyncio.to_thread(
+                        self._index_clusters_to_knowledge_base,
                         ctx=ctx,
                         pipeline=pipeline,
                         conversation_id=conversation_id,
@@ -392,7 +397,8 @@ class DreamingHandler(TaskHandler):
                 if results.get("status") == "success":
                     total_sessions += 1
                     if ctx._memory_service:
-                        indexed = self._index_clusters_to_knowledge_base(
+                        indexed = await asyncio.to_thread(
+                            self._index_clusters_to_knowledge_base,
                             ctx=ctx,
                             pipeline=pipeline,
                             conversation_id=conversation_id,

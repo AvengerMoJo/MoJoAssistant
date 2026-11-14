@@ -11,6 +11,8 @@ import time
 import json
 import signal
 import sys
+import threading
+import traceback
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 from pathlib import Path
@@ -260,18 +262,50 @@ class Scheduler:
         it the moment it recovers.
         """
         last = time.monotonic()
-        while True:
-            await asyncio.sleep(interval)
-            now = time.monotonic()
-            lag = now - last - interval
-            last = now
-            if lag > warn_after:
-                running = sorted(t.get_name() for t in self._running_tasks)
-                self._log(
-                    f"Event loop stalled for {lag:.1f}s while running {running or 'nothing'} -- "
-                    "a blocking call on the scheduler loop",
-                    "warning",
-                )
+        beat = {"at": last, "stack": None}
+        stop = threading.Event()
+        loop_thread = threading.get_ident()
+
+        def watch() -> None:
+            # Runs off the loop: samples where the loop thread is stuck while it is stuck.
+            while not stop.wait(min(1.0, warn_after / 3)):
+                if time.monotonic() - beat["at"] > warn_after and beat["stack"] is None:
+                    frame = sys._current_frames().get(loop_thread)
+                    if frame is not None:
+                        beat["stack"] = traceback.format_stack(frame)[-12:]
+
+        watcher = threading.Thread(target=watch, name="loop-stall-watcher", daemon=True)
+        watcher.start()
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                now = time.monotonic()
+                lag = now - last - interval
+                last = now
+                stack, beat["at"], beat["stack"] = beat["stack"], now, None
+                if lag > warn_after:
+                    running = sorted(t.get_name() for t in self._running_tasks)
+                    self._log(
+                        f"Event loop stalled for {lag:.1f}s while running {running or 'nothing'} -- "
+                        "a blocking call on the scheduler loop; details in state/loop_stalls.jsonl",
+                        "warning",
+                    )
+                    self._record_stall(lag, running, stack)
+        finally:
+            stop.set()
+
+    def _record_stall(self, lag: float, running: list, stack: Optional[list]) -> None:
+        """Keep each stall (duration, running tasks, where the loop thread was stuck) for later study."""
+        from app.config.paths import get_memory_subpath
+        entry = {"at": datetime.now().isoformat(timespec="seconds"), "lag_s": round(lag, 1),
+                 "running": running, "stack": [ln.rstrip() for ln in (stack or [])]}
+        path = Path(get_memory_subpath("state", "loop_stalls.jsonl"))
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a") as f:
+                f.write(json.dumps(entry) + "\n")
+        except OSError as e:
+            self._log(f"Could not record the loop stall in {path}: {e}", "error")
 
     async def _ticker_loop_body(self):
         while self.running:
@@ -765,8 +799,10 @@ class Scheduler:
                 else:
                     self._log(f"Task {task.id} completed (non-recurring)")
             else:
-                # Check if can retry
-                if task.can_retry():
+                # A failed dreaming run is not retried at once: it holds the local model for minutes, and
+                # the same input fails the same way. It stays FAILED, with its error in the ledger and the
+                # notification, for the owner to look at.
+                if task.type != TaskType.DREAMING and task.can_retry():
                     self._note_outcome(task, "failed_will_retry", result.error_message, result)
                     task.retry_count += 1
                     task.status = TaskStatus.PENDING  # Re-queue for retry

@@ -108,3 +108,43 @@ class TestAutomaticInputIsBuiltOffLoop(unittest.TestCase):
         # so require that the loop kept ticking during the first second
         first_second = [b for b in beats if b - beats[0] < 1.0]
         self.assertGreater(len(first_second), 10, "loop did not tick while the input builder ran")
+
+
+class TestIndexingIsOffLoop(unittest.TestCase):
+    """Embedding 33 clusters into the knowledge base stalled the loop for 80.9s (2026-11-13)."""
+
+    def test_slow_knowledge_base_writes_do_not_stall_the_loop(self):
+        class _Pipe(_BlockingPipeline):
+            async def process_conversation(self, conversation_id, conversation_text, metadata):
+                return {"status": "success", "stages": {"D_archive": {"path": "x"}, "B_chunks": {"count": 1},
+                                                        "C_clusters": {"count": 1}}}
+
+            def get_archive(self, conversation_id):
+                return {"c_clusters": [{"content": "a cluster long enough to be indexed"}] * 4}
+
+        class _Memory:
+            def add_to_knowledge_base(self, content, meta, role_id=None):
+                time.sleep(0.3)    # stands in for the embedding call
+        ctx = MagicMock()
+        ctx._memory_service = _Memory()
+        ctx.get_dreaming_pipeline.return_value = _Pipe()
+        task = Task(id="t", type=TaskType.DREAMING,
+                    config={"conversation_id": "c", "conversation_text": "hello " * 20, "enforce_off_peak": False})
+
+        async def go():
+            beats = []
+
+            async def heartbeat():
+                while True:
+                    beats.append(time.monotonic())
+                    await asyncio.sleep(0.05)
+            hb = asyncio.create_task(heartbeat())
+            await asyncio.sleep(0.15)
+            result = await DreamingHandler().execute(task, ctx)
+            await asyncio.sleep(0.15)
+            hb.cancel()
+            return result, beats
+        result, beats = asyncio.run(go())
+        self.assertTrue(result.success, result.error_message)
+        self.assertEqual(result.metrics["clusters_indexed"], 4)
+        self.assertLess(max(b - a for a, b in zip(beats, beats[1:])), 0.5, "indexing blocked the event loop")
