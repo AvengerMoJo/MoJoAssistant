@@ -9,6 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > have been replaced by unified `agent_*` tools (`agent_start`, `agent_stop`, `agent_status`,
 > `agent_list`, `agent_restart`, `agent_destroy`, `agent_action`, `agent_list_types`).
 
+## [1.7.0] - 2026-11-14
+
+### Added
+- **Prompt profiles** (`config/prompt_profiles.json`, personal layer `~/.memory/config/`) -- the
+  resource manager resolves, per connection traits and task class, a prompt suffix, a schema-constrained
+  response_format, extra request fields, an exclusion or a `max_input_chars`. See
+  `docs/guides/DREAMING_AND_PROMPT_PROFILES.md`.
+- **Live model limits** -- API resources take context/output limits from the public model registry,
+  refreshed daily; `limits_source: "config"` pins a written value.
+- **`dreaming.resource_id`** pins dreaming to one resource; unavailable or too small fails, no fallback.
+- **Loop stall record** -- `state/loop_stalls.jsonl` keeps duration, running tasks and the stuck stack.
+- **Credential engine integration** -- per-resource key migration, leased key fetch, rotation script,
+  shadow engine selection, usage ledger, weekly utilization report.
+- **Resource pool** -- provider_accounts, shared quota pools, multi-window renewing quotas, quota read
+  from the provider, use-it-or-lose-it and paced ranking, request slots (one request at a time per local
+  model), data_scope (`local_host`/`own_network`/`third_party`), multiple network routes, free-only
+  OpenRouter guard and daily free-model refresh, record of overflow picks, single shared manager per process.
+- **Coding jobs** -- supervised long-running OpenCode jobs with launcher, checker and Paul review,
+  following BRIDLE/Bonsai (decisions to role memory, budget calibration, weekly review).
+- **Telegram** -- owner hub, member bot paired by one-time code, routable roles limited to a safe list;
+  `dispatch_allowed_roles` limits a role's dispatch targets.
+- **Scheduler** -- run ledger for every run, watchdogs, HITL lifecycle, quota harvesting, AI-reviewed
+  deadline, ephemeral tasks and a live end-to-end probe script, task incidents.
+- **Dashboard** -- config-driven third-party panels, remote panels, archived projects view.
+- **MCP** -- `resource_chat` config action; project hub tool.
+
+### Changed
+- Dreaming input is split by size; the chunker returns line ranges instead of copying text.
+- Dreaming sends text only as far as its data scope allows; it no longer sends the owner's
+  conversations to whatever free model was picked.
+- A failed dreaming run is no longer retried at once.
+- Timeout defaults of 300 s became 900 s.
+
+### Fixed
+- Dreaming no longer blocks the scheduler's event loop (pipeline, input build, indexing).
+- A dreaming call no longer lets the client clamp the configured output budget to 16000 tokens.
+- The daily AutoTuner skips a resource whose priority the owner pinned (`priority_pinned`).
+- `bash_exec` gate and path rules (pipelines, read-only commands, real `commands` parameter).
+- Final answers can no longer claim success over a failed state-changing tool call.
+- Per-run state no longer leaks between runs of a recurring task; a damaged queue file can no longer
+  become an empty schedule.
+- A pre-commit hook blocks credentials and force-added ignored files.
+
+### Notes
+- Version 1.6.0 was never tagged; the tags stop at v1.5.1. Tag v1.7.0 when this is released.
+- The dreaming-memory-pipeline submodule moved to a commit that is on its local `main` only until pushed.
+
 ## [1.6.0] - 2026-09-30
 
 ### Added
