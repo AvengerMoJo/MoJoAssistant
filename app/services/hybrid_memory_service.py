@@ -1,5 +1,5 @@
 """
-App-layer HybridMemoryService — wraps the submodule class with EmbeddingPool support.
+Compatibility shim — App-layer HybridMemoryService that wraps the submodule class with EmbeddingPool support.
 
 WHY THIS FILE EXISTS
 ─────────────────────

@@ -686,15 +686,23 @@ class TestCapabilityDispatchSmoke:
     def test_terminal_goal_blocked_without_terminal_capability(self):
         from app.scheduler.capability_gap_checker import CapabilityGapChecker
         checker = CapabilityGapChecker()
-        # Goal explicitly mentions tmux — requires terminal capability
-        goal = "Open a tmux session and run the build script"
+        # A command-shaped use of tmux requires terminal capability
+        goal = "Run tmux new-session -d -s build and then tmux send-keys to start the build script"
         # Tool set has no terminal-category tools
         resolved_tools = ["memory_search", "ask_user", "read_file"]
         result = checker.check(goal, resolved_tools, role=None)
         assert result.has_blockers, (
-            "Goal mentioning 'tmux' with no terminal tools should produce a blocker"
+            "A tmux command with no terminal tools should produce a blocker"
         )
         assert any("tmux" in b.lower() or "terminal" in b.lower() for b in result.blockers)
+
+    def test_bare_tmux_word_is_not_a_terminal_blocker(self):
+        # 2026-10-15 (1c34ee4): a design task that only names tmux is not a terminal use
+        from app.scheduler.capability_gap_checker import CapabilityGapChecker
+        result = CapabilityGapChecker().check(
+            "Write a short comparison of tmux and screen for the docs",
+            ["memory_search", "ask_user", "read_file"], role=None)
+        assert not result.has_blockers
 
     def test_exec_goal_blocked_without_exec_capability(self):
         from app.scheduler.capability_gap_checker import CapabilityGapChecker
