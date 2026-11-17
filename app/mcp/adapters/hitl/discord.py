@@ -28,6 +28,10 @@ HITL_POSTED_KEY = "_hitl_posted_at"
 # Re-post once if still unanswered after this long, matching Quality
 # Monitor's WAITING_TOO_LONG_HOURS convention — never silence forever.
 HITL_REPOST_AFTER_HOURS = 24
+# Catch-up after a restart: at most this many questions as separate messages,
+# the rest (and all reminders) in a single digest. Spacing avoids a burst.
+HITL_CATCHUP_MAX_INDIVIDUAL = 5
+HITL_CATCHUP_SPACING_SECONDS = 1.5
 
 
 class DiscordHITLAdapter(HITLAdapter):
@@ -85,18 +89,79 @@ class DiscordHITLAdapter(HITLAdapter):
             from app.scheduler.models import TaskStatus
             waiting = self._scheduler.queue.list_tasks(status=TaskStatus.WAITING_FOR_INPUT)
             logger.info("[hitl/discord] catch-up: found %d waiting task(s)", len(waiting))
+            fresh, stale = [], []
             for task in waiting:
                 if not task.pending_question:
                     continue
                 if self._hitl_recently_posted(task):
                     logger.info("[hitl/discord] catch-up: task %s HITL already posted — skipping", task.id)
                     continue
+                if task.id in {tid for tid, _ in self._pending.values()}:
+                    continue
+                # Never posted -> a real new question, post it on its own.
+                # Posted before but past the reminder window -> reminder only.
+                (stale if (task.config or {}).get(HITL_POSTED_KEY) else fresh).append(task)
+
+            # 2026-11-16: a restart reposted all 25 waiting questions as 25
+            # messages. At most HITL_CATCHUP_MAX_INDIVIDUAL are posted one by
+            # one (spaced out); everything else — reminders and overflow —
+            # goes into ONE digest message the owner can read in one go.
+            individual = fresh[:HITL_CATCHUP_MAX_INDIVIDUAL]
+            digest = fresh[HITL_CATCHUP_MAX_INDIVIDUAL:] + stale
+            for i, task in enumerate(individual):
+                if i:
+                    await asyncio.sleep(HITL_CATCHUP_SPACING_SECONDS)
                 choices = task.config.get("pending_options") or task.config.get("pending_choices") or []
-                if task.id not in {tid for tid, _ in self._pending.values()}:
-                    logger.info("[hitl/discord] catch-up: notifying task %s", task.id)
-                    await self.send_hitl(task.id, task.pending_question, choices)
+                logger.info("[hitl/discord] catch-up: notifying task %s", task.id)
+                await self.send_hitl(task.id, task.pending_question, choices)
+            if digest:
+                logger.info("[hitl/discord] catch-up: %d question(s) in one digest", len(digest))
+                await self._run_on_client_loop(self._send_digest_impl(digest))
         except Exception as exc:
             logger.warning("[hitl/discord] catch-up failed: %s", exc, exc_info=True)
+
+    @staticmethod
+    def _digest_line(index: int, task: Any) -> str:
+        question = " ".join((task.pending_question or "").split())
+        choices = (task.config or {}).get("pending_options") or (task.config or {}).get("pending_choices") or []
+        line = f"{index}. `{task.id}` — {question[:160]}"
+        if len(question) > 160:
+            line += "…"
+        if choices:
+            line += "\n    options: " + " | ".join(str(c)[:40] for c in choices[:5])
+        return line
+
+    async def _send_digest_impl(self, tasks: List[Any]) -> None:
+        """One message listing every unanswered question (id, text, options).
+
+        Replaces N separate messages after a restart. Reply with the
+        reply_to_task tool or in this channel; each listed task is stamped so
+        the next reminder is a full window away."""
+        ch = await self._get_channel()
+        if ch is None:
+            logger.warning("[hitl/discord] owner channel not available — cannot send digest")
+            return
+        import discord  # type: ignore
+        lines = [self._digest_line(i, t) for i, t in enumerate(tasks, 1)]
+        pages, cur = [], ""
+        for line in lines:
+            if cur and len(cur) + len(line) + 1 > 3800:
+                pages.append(cur)
+                cur = ""
+            cur += line + "\n"
+        if cur:
+            pages.append(cur)
+        for n, body in enumerate(pages, 1):
+            title = f"{len(tasks)} question(s) still waiting for you"
+            if len(pages) > 1:
+                title += f" ({n}/{len(pages)})"
+            embed = discord.Embed(title=title, description=body, color=discord.Color.orange())
+            embed.set_footer(text="digest — answer with reply_to_task(task_id, reply)")
+            await ch.send(embed=embed)
+        for t in tasks:
+            self._stamp_hitl_posted(t.id)
+            if self._is_notification_only(t.id):
+                self._complete_notification_only_task(t.id)
 
     # ------------------------------------------------------------------
     # Durable post dedupe (restart-safe)

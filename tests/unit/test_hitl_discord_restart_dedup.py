@@ -303,3 +303,36 @@ class TestHitlRecentlyPosted:
             HITL_POSTED_KEY: (now - timedelta(hours=HITL_REPOST_AFTER_HOURS, microseconds=1)).isoformat()
         })
         assert self.adapter()._hitl_recently_posted(task, now=now) is False
+
+
+@pytest.mark.asyncio
+async def test_catchup_burst_is_capped_and_rest_goes_into_one_digest(monkeypatch):
+    """2026-11-16: a restart posted 25 separate messages. Now: at most
+    HITL_CATCHUP_MAX_INDIVIDUAL separate posts, everything else in one digest."""
+    import app.mcp.adapters.hitl.discord as d
+    monkeypatch.setattr(d, "HITL_CATCHUP_SPACING_SECONDS", 0)
+    _install_discord_stub(monkeypatch)
+    channel = _FakeChannel()
+    tasks = [_waiting_task(f"t{i}") for i in range(25)]
+    scheduler = _FakeScheduler(tasks)
+
+    await _make_adapter(channel, scheduler).on_ready_hook()
+
+    assert len(channel.sent) == d.HITL_CATCHUP_MAX_INDIVIDUAL + 1
+    digest = channel.sent[-1]["embed"]
+    assert "20 question(s)" in digest.title
+    assert all(t.config.get(HITL_POSTED_KEY) for t in tasks)  # all stamped
+
+
+@pytest.mark.asyncio
+async def test_stale_reminders_are_one_digest_not_n_messages(monkeypatch):
+    _install_discord_stub(monkeypatch)
+    channel = _FakeChannel()
+    old = (datetime.now() - timedelta(hours=HITL_REPOST_AFTER_HOURS + 5)).isoformat()
+    tasks = [_waiting_task(f"s{i}", config={HITL_POSTED_KEY: old, "pending_options": ["a", "b"]}) for i in range(12)]
+
+    await _make_adapter(channel, _FakeScheduler(tasks)).on_ready_hook()
+
+    assert len(channel.sent) == 1
+    body = channel.sent[0]["embed"].description
+    assert "`s0`" in body and "`s11`" in body and "options: a | b" in body

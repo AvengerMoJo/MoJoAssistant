@@ -779,7 +779,9 @@ class Scheduler:
                 # Auto-schedule dreaming for completed assistant tasks
                 if task.type == TaskType.INTERNAL_ASSIGNMENT:
                     self._schedule_dreaming_for_agentic_task(task)
-                    self._store_agentic_result_to_memory(task, result)
+                    # add_assistant_message rewrites the whole conversations JSON
+                    # (seconds, measured 6-23 s) — keep it off the event loop.
+                    await asyncio.to_thread(self._store_agentic_result_to_memory, task, result)
 
                 # Check if recurring task needs rescheduling
                 if task.cron_expression:

@@ -148,3 +148,16 @@ class TestIndexingIsOffLoop(unittest.TestCase):
         self.assertTrue(result.success, result.error_message)
         self.assertEqual(result.metrics["clusters_indexed"], 4)
         self.assertLess(max(b - a for a, b in zip(beats, beats[1:])), 0.5, "indexing blocked the event loop")
+
+
+class TestStoringAgenticResultIsOffLoop(unittest.TestCase):
+    """2026-11-17: saving a finished task's goal/answer rewrote the whole conversations JSON
+    on the scheduler loop (6-23 s freezes caught by state/loop_stalls.jsonl)."""
+
+    def test_store_runs_in_a_worker_thread(self):
+        import inspect
+        from app.scheduler.core import Scheduler
+
+        src = inspect.getsource(Scheduler._execute_task_body)
+        self.assertIn("asyncio.to_thread(self._store_agentic_result_to_memory", src)
+        self.assertNotIn("\n                    self._store_agentic_result_to_memory(", src)
