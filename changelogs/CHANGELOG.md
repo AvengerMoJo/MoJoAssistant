@@ -44,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Dreaming no longer blocks the scheduler's event loop (pipeline, input build, indexing).
+- Saving a finished task's result to memory no longer freezes the scheduler loop (6-23 s stalls,
+  recorded in `state/loop_stalls.jsonl`).
+- Parallel dreaming runs no longer fail the knowledge-file save ("Multi-model storage failed,
+  falling back"): each write uses its own temp file and writes to one path are serialized.
+- After a restart the Discord catch-up posts at most 5 questions separately; the rest and all
+  reminders go into one digest message.
 - A dreaming call no longer lets the client clamp the configured output budget to 16000 tokens.
 - The daily AutoTuner skips a resource whose priority the owner pinned (`priority_pinned`).
 - `bash_exec` gate and path rules (pipelines, read-only commands, real `commands` parameter).
