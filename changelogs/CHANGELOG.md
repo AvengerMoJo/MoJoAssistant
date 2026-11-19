@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deadline, ephemeral tasks and a live end-to-end probe script, task incidents.
 - **Dashboard** -- config-driven third-party panels, remote panels, archived projects view.
 - **MCP** -- `resource_chat` config action; project hub tool.
+- **MCP** -- `resource_status` points at the ai-credential-manager when it is configured (labels the pool
+  as the local mirror, warns when the service is unreachable); guide `RESOURCE_MANAGER_AND_POOL.md`.
 
 ### Changed
 - Dreaming input is split by size; the chunker returns line ranges instead of copying text.
