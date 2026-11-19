@@ -287,6 +287,10 @@ Protected by the dashboard password set in `.env`.
 
 ## LLM Resources
 
+> **Two catalogs.** `config(action="resource_status")` shows the built-in pool the scheduler routes with.
+> If the `ai-credential-manager` service is running, its catalog is the catalog of record and
+> `resource_status` points to it. See [docs/guides/RESOURCE_MANAGER_AND_POOL.md](docs/guides/RESOURCE_MANAGER_AND_POOL.md).
+
 MoJoAssistant routes LLM calls through a resource pool:
 
 - **Local** — LM Studio or any OpenAI-compatible server

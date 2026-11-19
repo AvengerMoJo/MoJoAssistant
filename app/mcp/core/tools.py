@@ -722,7 +722,10 @@ class ToolRegistry:
                     "action='validate', module                           → validate config\n"
                     "action='sync_local_models', resource_id             → sync models from local server\n\n"
                     "# Resource pool (runtime LLM state)\n"
-                    "action='resource_status'                            → list ALL LLM resource-pool entries (model/provider/tier/context limits) + approval state\n"
+                    "action='resource_status'                            → list ALL LLM resource-pool entries (model/provider/tier/context limits) + approval state.\n"
+                    "                                                      This is the local pool the scheduler routes with. If the ai-credential-manager is configured,\n"
+                    "                                                      the reply also carries resource_manager{...}: that service holds the authoritative live catalog\n"
+                    "                                                      (list_resources MCP / GET /api/v1/resources) — see docs/guides/RESOURCE_MANAGER_AND_POOL.md\n"
                     "action='resource_add',       resource_id, type, provider, base_url, model, tier,\n"
                     "                             context_limit, output_limit, input_limit?, ...  → add resource\n"
                     "action='resource_edit',      resource_id + fields to update               → edit resource\n"
@@ -5663,7 +5666,10 @@ Agent resumes within seconds.
             except Exception:
                 pass
 
-            return {
+            from app.scheduler.resource_manager_hint import resource_manager_hint
+            rm_hint = await resource_manager_hint()
+
+            response = {
                 "status": "success",
                 "resources": status,
                 "count": len(status),
@@ -5680,6 +5686,15 @@ Agent resumes within seconds.
                 ),
                 "_hint": "priority: lower number = selected first. task_assignment_overrides bypass priority for named task types.",
             }
+            if rm_hint is not None:
+                # Pool-only installs get no extra keys. With the credential manager configured, label
+                # this list as the local mirror and point at the catalog of record (no secrets here).
+                response["resource_manager"] = rm_hint
+                if rm_hint.get("available"):
+                    response["pool_label"] = rm_hint["pool_role"]
+                else:
+                    response["warnings"] = list(response["warnings"]) + [rm_hint["warning"]]
+            return response
         except Exception as e:
             return {
                 "status": "error",
@@ -6787,7 +6802,7 @@ Agent resumes within seconds.
                         "validate":              "Validate config — params: module",
                         "modules":               "List all config modules",
                         "sync_local_models":     "Sync models from local server — params: resource_id",
-                        "resource_status":       "List all LLM resource-pool entries + approval state (use this for 'show resources in pool')",
+                        "resource_status":       "List all LLM resource-pool entries + approval state (use this for 'show resources in pool'). This is the local pool; when the ai-credential-manager is configured the reply adds resource_manager{} pointing at the authoritative catalog",
                         "resource_add":          "Add a new resource — params: resource_id, type, provider, base_url, model, tier, context_limit, output_limit, input_limit?, ...",
                         "resource_edit":         "Edit an existing resource — params: resource_id + any fields to update",
                         "resource_approve":      "Approve a resource — params: resource_id",
