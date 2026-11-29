@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > have been replaced by unified `agent_*` tools (`agent_start`, `agent_stop`, `agent_status`,
 > `agent_list`, `agent_restart`, `agent_destroy`, `agent_action`, `agent_list_types`).
 
-## [1.7.0] - 2026-11-14
+## [1.6.1] - 2026-11-14
 
 ### Added
 - **Prompt profiles** (`config/prompt_profiles.json`, personal layer `~/.memory/config/`) -- the
@@ -61,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A pre-commit hook blocks credentials and force-added ignored files.
 
 ### Notes
-- Version 1.6.0 was never tagged; the tags stop at v1.5.1. Tag v1.7.0 when this is released.
+- Release is numbered 1.6.1 (a patch on 1.6.0, which is tagged locally as v1.6.0). Tag v1.6.1 when released.
 - The dreaming-memory-pipeline submodule moved to a commit that is on its local `main` only until pushed.
 
 ## [1.6.0] - 2026-09-30
