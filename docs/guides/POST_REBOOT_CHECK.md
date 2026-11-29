@@ -20,3 +20,7 @@ result to `~/.memory/state/post_reboot_check.json`.
 **Known traps it covers:** LM Studio bound to loopback while clients use the tailnet address; a
 NAS automount that is registered but not mounted; an MCP endpoint that answers its dashboard but
 returns 503 on `/mcp`.
+
+## Failure notification
+
+When any check fails the script pushes the failure list to the enabled `ntfy` adapter in `~/.memory/config/notifications_config.json` (endpoint and token variable come from that file). Exit 1 = checks failed and notified; exit 2 = checks failed and the notification itself failed. Use `--no-notify` to suppress.

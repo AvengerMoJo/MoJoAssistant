@@ -15,7 +15,11 @@ Check types (field `type`):
   failed_units   no failed units, except those matching `ignore` substrings (user and system)
   scheduler      MoJoAssistant reachable over MCP; reports task counts (informational)
 
-Usage:  scripts/post_reboot_check.py [--config PATH] [--json] [--only NAME_SUBSTR]
+Failures are pushed through the ntfy adapter already configured in
+~/.memory/config/notifications_config.json (endpoint and token variable come from there; nothing
+is hardcoded). A notify error is printed and reflected in the exit code, never swallowed.
+
+Usage:  scripts/post_reboot_check.py [--config PATH] [--json] [--only NAME_SUBSTR] [--no-notify]
 Writes the latest result to ~/.memory/state/post_reboot_check.json.
 """
 import argparse
@@ -108,16 +112,47 @@ def check_failed(c):
     return (not bad, "none" if not bad else ", ".join(bad))
 
 
-def load_key():
-    key = os.environ.get("MCP_API_KEY")
-    if key:
-        return key
+def load_env_var(name):
+    val = os.environ.get(name)
+    if val:
+        return val
     env = REPO / ".env"
     if env.exists():
         for line in env.read_text().splitlines():
-            if line.startswith("MCP_API_KEY="):
+            if line.startswith(name + "="):
                 return line.split("=", 1)[1].strip().strip('"').strip("'")
     return None
+
+
+def load_key():
+    return load_env_var("MCP_API_KEY")
+
+
+NOTIFY_CONFIG = Path(os.environ.get("MEMORY_PATH", HOME / ".memory")) / "config" / "notifications_config.json"
+
+
+def notify_failures(failed, total, boot):
+    """Push the failure list to the configured ntfy adapter. Returns (ok, detail)."""
+    try:
+        adapters = json.loads(NOTIFY_CONFIG.read_text()).get("adapters", {})
+    except (OSError, ValueError) as exc:
+        return False, f"cannot read {NOTIFY_CONFIG}: {exc}"
+    ad = next((a for a in adapters.values() if a.get("type") == "ntfy" and a.get("enabled")), None)
+    if ad is None:
+        return False, "no enabled ntfy adapter in notifications_config.json"
+    headers = {"Title": f"Post-reboot check: {len(failed)}/{total} failed", "Priority": "4", "Tags": "warning"}
+    if ad.get("auth_var"):
+        token = load_env_var(ad["auth_var"])
+        if not token:
+            return False, f"{ad['auth_var']} not found (environment or .env)"
+        headers["Authorization"] = f"Bearer {token}"
+    body = "\n".join(f"- {r['name']}: {r['detail']}" for r in failed) + f"\n(boot {boot})"
+    req = urllib.request.Request(ad["endpoint"], data=body.encode(), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status < 300, f"ntfy HTTP {r.status}"
+    except (urllib.error.URLError, OSError) as exc:
+        return False, f"ntfy unreachable ({getattr(exc, 'reason', exc)})"
 
 
 def check_scheduler(c):
@@ -153,6 +188,7 @@ def main() -> int:
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--only", default="")
+    ap.add_argument("--no-notify", action="store_true", help="do not push failures to ntfy")
     args = ap.parse_args()
 
     cfg_path = Path(args.config)
@@ -195,6 +231,11 @@ def main() -> int:
                 print(f"\n[{group or 'general'}]")
             print(f"  {'PASS' if r['ok'] else 'FAIL'}  {r['name']:<{width}}  {r['detail']}" + (f"   <- {r['note']}" if not r["ok"] and r.get("note") else ""))
         print(f"\n{len(results) - len(failed)}/{len(results)} passed" + (f"; FAILED: {', '.join(r['name'] for r in failed)}" if failed else ""))
+    if failed and not args.no_notify:
+        ok, detail = notify_failures(failed, len(results), summary["boot"])
+        print(f"notify: {'sent' if ok else 'FAILED'} ({detail})", file=sys.stderr)
+        if not ok:
+            return 2
     return 1 if failed else 0
 
 

@@ -71,3 +71,13 @@ def test_unknown_type_and_broken_check_are_reported(tmp_path, monkeypatch, capsy
     assert out["failed"] == 2
     assert any("unknown check type" in r["detail"] for r in out["results"])
     assert any("check error" in r["detail"] for r in out["results"])
+
+
+def test_notify_requires_enabled_ntfy_adapter(tmp_path, monkeypatch):
+    import json
+    import scripts.post_reboot_check as m
+    cfg = tmp_path / "n.json"
+    cfg.write_text(json.dumps({"adapters": {"0": {"type": "ntfy", "enabled": False, "endpoint": "http://x"}}}))
+    monkeypatch.setattr(m, "NOTIFY_CONFIG", cfg)
+    ok, detail = m.notify_failures([{"name": "a", "detail": "b"}], 1, "boot")
+    assert not ok and "no enabled ntfy adapter" in detail
