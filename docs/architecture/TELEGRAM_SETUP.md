@@ -113,3 +113,16 @@ Two kinds of working bot talk to an assistant (not the notification adapter abov
 - **Member bot** (`app/mcp/adapters/telegram_member_bot.py`): one fixed assistant for one other person, paired by a one-time link (`https://t.me/<bot>?start=<pair code>`). Config `~/.memory/config/telegram_member_bots.json` (template: `config/examples/telegram_member_bots.example.json`); the token and pair code are environment variables named by `key_var` and `pair_code_var`.
 
 **Protection rule (enforced at startup):** every Telegram assistant may hand work only to the roles in `routable_roles` (use `["paul"]`, the PM), and no role named in `routable_roles`, `agents`, or a member bot's `agent` may run commands (`exec`/`terminal` capability or a `coding_agent` executor). A bot whose config breaks the rule, or omits `routable_roles`, fails to start with the reason in the log. The PM starts coding work as a supervised job under the scheduler's gates; nothing on Telegram reaches a sandbox command directly.
+
+### Triage by the PM: `route_briefs`
+
+By default a request handed to a routed role says "handle this within your own role; if it belongs to another role, say which one." To let the PM decide whether to hand work on, add `route_briefs` to `~/.memory/config/telegram_hub.json`:
+
+```json
+{"routable_roles": ["paul"],
+ "route_briefs": {"paul": "<instructions: analyse the request, handle it, hand it to another assistant with dispatch_subtask, or decline; end with Done when: / Out of scope: / Verify by: lines>"}}
+```
+
+The text replaces the default scope for that role. It must be non-empty, name only roles in `routable_roles` (startup fails otherwise), and carry the three spec lines, or the scheduler's spec gate refuses the request with the missing parts. Telegram assistants still reach only `routable_roles`: Scott is reached by Paul's judgement, not directly.
+
+**Unbacked hand-off claims.** If an assistant's reply says it routed, dispatched or sent work to another assistant but no `route_to_role` call succeeded in that turn, the reply gets a "[Nothing was sent: …]" line and the marked text is what is saved to history. Offers ("I can route this") and questions are not flagged.

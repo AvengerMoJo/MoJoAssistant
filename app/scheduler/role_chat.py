@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import time
 import json
+import re
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -310,6 +311,34 @@ def _strip_tool_sections(prompt: str) -> str:
     return prompt.strip()
 
 
+# A reply that says work was handed to another assistant ("I am routing this to Paul") while no
+# route_to_role call succeeded in the same turn is a false claim. The owner would wait for a task
+# that does not exist, and the saved exchange would teach dreaming that the claim was true.
+_DISPATCH_CLAIM = re.compile(
+    r"\b(?:i\s*(?:am|'m|have|'ve|will|'ll)|i)\s+(?:now\s+|just\s+|already\s+)?"
+    r"(?:rout(?:e|ed|ing)|dispatch(?:ed|ing)?|forward(?:ed|ing)?|hand(?:ed|ing)?\s+(?:it\s+)?(?:off|over)|"
+    r"send(?:ing)?|sent|assign(?:ed|ing)?)\b",
+    re.IGNORECASE,
+)
+
+UNBACKED_CLAIM_NOTICE = (
+    "\n\n[Nothing was sent: no task was created for this reply, so no other assistant has your request. "
+    "Ask again with the assistant's name, for example \"route this to Paul\".]"
+)
+
+
+def unbacked_dispatch_claim(text: str, targets: List[str], routed_task_ids: List[str]) -> bool:
+    """True when `text` claims a hand-off to another assistant but no task was created this turn."""
+    if routed_task_ids or not text:
+        return False
+    if not _DISPATCH_CLAIM.search(text):
+        return False
+    lowered = text.lower()
+    return any(t.lower() in lowered for t in targets) or "task id" in lowered
+
+
+
+
 class RoleChatSession:
     """
     One conversational session with a role.
@@ -332,6 +361,7 @@ class RoleChatSession:
         scheduler: Optional[Any] = None,
         routable_roles: Optional[List[str]] = None,
         route_brief: str = "",
+        route_briefs: Optional[Dict[str, str]] = None,
     ):
         self.role_id = role_id
         self.mode = mode
@@ -340,6 +370,10 @@ class RoleChatSession:
         self._scheduler = scheduler            # needed only by route_to_role
         self._routable_roles = routable_roles  # None = any existing role except this one
         self._route_brief = route_brief        # member hub: what the routed assistant must know about this person's work
+        # Owner hub: per target role, the instructions that replace the default "handle within your own role"
+        # scope (e.g. a project manager that triages and may dispatch to other assistants). Set in the hub config.
+        self._route_briefs: Dict[str, str] = dict(route_briefs or {})
+        self._routed_this_turn: List[str] = []  # task ids created by route_to_role during the current exchange
         self.session_id = (
             session_id
             or f"chat_{role_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -777,6 +811,12 @@ class RoleChatSession:
                 "Done when: the request has been acted on as the brief says, or the owner has been asked one specific question.\n"
                 "Verify by: re-reading the request and checking that every point it raised is covered in what you report to the owner."
             )
+        elif target in self._route_briefs:
+            goal = (
+                f"Owner request, sent from the owner's phone through {self.role_id} (their personal assistant):\n"
+                f'"""\n{message}\n"""\n'
+                f"{self._route_briefs[target]}"
+            )
         else:
             goal = (
                 f"Owner request, sent from the owner's phone through {self.role_id} (their personal assistant):\n"
@@ -803,6 +843,7 @@ class RoleChatSession:
         if not self._scheduler.add_task(task):
             return fail(f"scheduler refused task {task_id} (id may already exist)")
         logger.info("[role_chat] %s routed an owner request to %s as %s", self.role_id, target, task_id)
+        self._routed_this_turn.append(task_id)
         return json.dumps({"success": True, "task_id": task_id, "role_id": target}, ensure_ascii=False)
 
     async def _execute_tool(self, name: str, args: Dict[str, Any]) -> str:
@@ -1008,6 +1049,7 @@ class RoleChatSession:
         Returns:
             {role_id, session_id, response, context_used: {knowledge_units, history_turns, tool_calls}}
         """
+        self._routed_this_turn = []
         role = RoleManager().get(self.role_id)
         if role is None:
             return {
@@ -1133,6 +1175,11 @@ class RoleChatSession:
             return {"error": str(e), "role_id": self.role_id, "session_id": self.session_id}
 
         response = _ensure_response_quality(response, role_name=role.get("name", self.role_id))
+        # Any assistant's name counts: a claim to hand work to one the hub may not reach is just as false.
+        other_roles = [r["id"] for r in RoleManager().list_roles() if r.get("id") and r["id"] != self.role_id]
+        if chat_tools and unbacked_dispatch_claim(response, other_roles, self._routed_this_turn):
+            logger.warning("[role_chat] %s claimed a hand-off but created no task; reply marked", self.role_id)
+            response += UNBACKED_CLAIM_NOTICE
         self._save_session(session, message, response)
 
         return {
