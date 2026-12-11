@@ -295,7 +295,8 @@ def build_hub(resource_manager_factory: Optional[Callable[[], Any]] = None,
         if "rm" not in rm_holder:
             rm_holder["rm"] = resource_manager_factory() if resource_manager_factory else None
         session = RoleChatSession(role_id=agent, session_id=session_id, mode=InteractionMode.OWNER_HUB,
-                                  scheduler=scheduler, routable_roles=config["routable_roles"])
+                                  scheduler=scheduler, routable_roles=config["routable_roles"],
+                                  route_briefs=config.get("route_briefs"))
         return await session.exchange(message=text, resource_manager=rm_holder["rm"])
 
     roles = RoleManager()
@@ -303,6 +304,11 @@ def build_hub(resource_manager_factory: Optional[Callable[[], Any]] = None,
         raise ValueError("telegram hub: config must set routable_roles (the roles Telegram may hand work to, e.g. [\"paul\"])")
     check_safe_roles(config["routable_roles"], roles.get, "routable_roles")
     check_safe_roles(config.get("agents"), roles.get, "agents")
+    for target, brief in (config.get("route_briefs") or {}).items():
+        if target not in config["routable_roles"]:
+            raise ValueError(f"telegram hub: route_briefs names {target!r}, which is not in routable_roles")
+        if not isinstance(brief, str) or not brief.strip():
+            raise ValueError(f"telegram hub: route_briefs[{target!r}] must be non-empty text")
     return TelegramHub(
         token=os.getenv("TELEGRAM_BOT_TOKEN", ""), chat_id=os.getenv("TELEGRAM_OWNER_CHAT_ID", ""),
         config=config, state_path=Path(get_memory_subpath("state")) / "telegram_hub.json",
