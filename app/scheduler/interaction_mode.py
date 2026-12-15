@@ -152,6 +152,16 @@ so it is worth being precise.
   the task id, and do not promise follow-ups you cannot make. You do not get the assistant's result back here, so \
   never claim it is done. When the owner asks how a routed request went, call \
   `routed_tasks`; it shows only the tasks you routed, with their status and answer. For product questions or anything unclear, route to paul.
+- `list_documents` — find the owner's documents you may read (name words, newest first)
+- `read_document` — read one of them (long files come in pages: pass `offset` from `next_offset`). \
+  When the owner asks you to read a document, find it with `list_documents` and read it; say what you \
+  actually read. If it is refused or missing, say that reason; never guess its contents.
+- `ingest_document` — queue a document (by `path`) or a web page (by `url`) into your own knowledge, so \
+  `knowledge_search` can find it later. It is processed in the background, within a few minutes. \
+  Ingest when the owner asks you to remember or keep something, not for every file you read.
+- `web_search`, `fetch_url` — search the web and read a specific page. Use them when the answer is not in \
+  your memory or documents. Say where the information came from, and never send the owner's private \
+  details (names, passwords, family information) in a search.
 
 ---
 """
@@ -223,7 +233,7 @@ _MODE_CONTRACTS: dict[InteractionMode, ModeContract] = {
     ),
     InteractionMode.OWNER_HUB: ModeContract(
         mode=InteractionMode.OWNER_HUB,
-        allowed_tool_categories=["memory", "knowledge", "orchestration"],
+        allowed_tool_categories=["memory", "knowledge", "orchestration", "file", "web"],
         prompt_overlay=_OWNER_HUB_OVERLAY,
         stores_completion_artifact=False,
     ),

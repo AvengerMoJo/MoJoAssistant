@@ -52,6 +52,9 @@ _CHAT_TOOL_ACCESS: Dict[str, List[str]] = {
     # Roster and routing. Only modes whose contract allows "orchestration" (the owner hub) expose them;
     # the general dispatch tools stay out of chat.
     "orchestration": ["list_roles", "route_to_role", "routed_tasks"],
+    # Owner hub only (interaction_mode). Read-only documents inside owner-allowed folders, and the web.
+    "file": ["list_documents", "read_document", "ingest_document"],
+    "web": ["web_search", "fetch_url"],
 }
 
 # OpenAI-format tool definitions for each supported chat tool
@@ -173,6 +176,73 @@ _TOOL_DEFS: Dict[str, Dict] = {
                 },
                 "required": [],
             },
+        },
+    },
+    "list_documents": {
+        "type": "function",
+        "function": {
+            "name": "list_documents",
+            "description": (
+                "Find the owner's documents you are allowed to read. Give words that appear in the file "
+                "name or folder (all must match); newest first. Returns paths to pass to read_document."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "Words from the file name or folder; empty lists the newest."},
+                "limit": {"type": "integer", "description": "Max files (default 30)."},
+            }},
+        },
+    },
+    "read_document": {
+        "type": "function",
+        "function": {
+            "name": "read_document",
+            "description": (
+                "Read one text document (md, txt, json, csv, html...) from an allowed folder. Long files are "
+                "returned in pages: pass the previous next_offset as offset to continue."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "A path from list_documents."},
+                "offset": {"type": "integer", "description": "Character offset to start from (default 0)."},
+                "max_chars": {"type": "integer", "description": "Page size, up to 60000 (default 20000)."},
+            }, "required": ["path"]},
+        },
+    },
+    "ingest_document": {
+        "type": "function",
+        "function": {
+            "name": "ingest_document",
+            "description": (
+                "Queue a document (path) or a public web page (url) into YOUR OWN knowledge so knowledge_search "
+                "can find it later. Runs in the background; it is not searchable at once. Give exactly one of "
+                "path or url."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "A path from list_documents."},
+                "url": {"type": "string", "description": "A public http(s) page."},
+                "title": {"type": "string", "description": "Short name for the document."},
+            }},
+        },
+    },
+    "web_search": {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Search the web. Returns titles, snippets and URLs. Never include the owner's private details in the query.",
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "description": "Results, max 10 (default 5)."},
+            }, "required": ["query"]},
+        },
+    },
+    "fetch_url": {
+        "type": "function",
+        "function": {
+            "name": "fetch_url",
+            "description": "Read the text of one specific public web page (an article or document URL, not a homepage or search page).",
+            "parameters": {"type": "object", "properties": {
+                "url": {"type": "string"},
+                "max_chars": {"type": "integer", "description": "Default 8000."},
+            }, "required": ["url"]},
         },
     },
     "knowledge_search": {
@@ -671,6 +741,8 @@ class RoleChatSession:
         """
         query_lower = query.strip().lower() if query else ""
         limit = min(int(limit or 5), 20)
+        # every word must appear, in any order: "last year's resolution" finds "resolution last year"
+        query_words = [w for w in re.findall(r"\w+", query_lower) if len(w) > 1]
         results: List[Dict[str, Any]] = []
 
         # --- Source 1: role's distilled knowledge units ---
@@ -702,7 +774,7 @@ class RoleChatSession:
                     if not meaning:
                         continue
                     text = meaning + (f' — "{quote}"' if quote and quote != meaning else "")
-                    if query_lower and query_lower not in text.lower() and query_lower not in source.lower():
+                    if query_words and not all(w in (text + " " + source).lower() for w in query_words):
                         continue
                     results.append({
                         "type": "knowledge_unit",
@@ -728,11 +800,9 @@ class RoleChatSession:
                     # Enforce role isolation
                     if report.get("role_id") != self.role_id:
                         continue
-                    if query_lower:
-                        goal = (report.get("goal") or "").lower()
-                        content = (report.get("content") or "").lower()
-                        summary = (report.get("summary") or "").lower()
-                        if query_lower not in goal and query_lower not in content and query_lower not in summary:
+                    if query_words:
+                        hay = " ".join((report.get(k) or "") for k in ("goal", "content", "summary")).lower()
+                        if not all(w in hay for w in query_words):
                             continue
                     # Prefer v2 summary; fall back to legacy content for old reports
                     snippet = report.get("summary") or report.get("content", "")
@@ -846,6 +916,80 @@ class RoleChatSession:
         self._routed_this_turn.append(task_id)
         return json.dumps({"success": True, "task_id": task_id, "role_id": target}, ensure_ascii=False)
 
+    async def _document_or_url_tool(self, name: str, args: Dict[str, Any]) -> str:
+        """list/read/ingest documents and fetch pages. Every refusal comes back with its reason."""
+        from app.scheduler import chat_documents as docs
+
+        def fail(msg: str) -> str:
+            return json.dumps({"success": False, "error": msg}, ensure_ascii=False)
+
+        try:
+            if name == "list_documents":
+                found = docs.list_documents(self.role_id, args.get("query", ""), args.get("limit", 30))
+                return json.dumps({"success": True, "count": len(found), "documents": found}, ensure_ascii=False)
+            if name == "read_document":
+                out = docs.read_document(self.role_id, args.get("path", ""), args.get("offset", 0),
+                                         args.get("max_chars", docs.DEFAULT_READ_CHARS))
+                return json.dumps({"success": True, **out}, ensure_ascii=False)
+            if name == "fetch_url":
+                url = docs.check_public_url(args.get("url", ""))
+                text = await self._registry_call("fetch_url", {"url": url, "max_chars": args.get("max_chars", 8000)})
+                return json.dumps(text, ensure_ascii=False)
+            return await self._ingest_document(args)
+        except docs.DocumentAccessError as e:
+            return fail(str(e))
+        except Exception as e:
+            logger.warning(f"[role_chat] {name} failed: {e}")
+            return fail(f"{name} failed: {e}")
+
+    async def _registry_call(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        from app.scheduler.capability_registry import CapabilityRegistry
+        registry = CapabilityRegistry()
+        registry.set_task_context(task_id=None, dispatch_depth=0, role_id=self.role_id)
+        return await registry.execute_tool(name, args)
+
+    async def _ingest_document(self, args: Dict[str, Any]) -> str:
+        """Queue the text as a dreaming `document` task for this role only. Not searchable until it has run."""
+        import hashlib
+        from app.scheduler import chat_documents as docs
+        from app.scheduler.models import Task, TaskPriority, TaskType
+
+        path, url = (args.get("path") or "").strip(), (args.get("url") or "").strip()
+        if bool(path) == bool(url):
+            raise docs.DocumentAccessError("give exactly one of path or url")
+        if self._scheduler is None:
+            raise docs.DocumentAccessError("the scheduler is not available in this channel, so nothing was queued")
+        if path:
+            text, origin = docs.read_text(self.role_id, path), str(docs.resolve_readable(self.role_id, path))
+        else:
+            fetched = await self._registry_call("fetch_url", {"url": docs.check_public_url(url), "max_chars": 60000})
+            if not fetched.get("success"):
+                raise docs.DocumentAccessError(f"could not fetch the page: {fetched.get('error')}")
+            text, origin = fetched["content"], url
+        if len(text.strip()) < 200:
+            raise docs.DocumentAccessError("the document has too little text to ingest")
+        title = (args.get("title") or Path(origin).stem or "document").strip()
+        slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:40] or "document"
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+        task = Task(
+            id=f"ingest_{self.role_id}_{slug}_{digest}",
+            type=TaskType.DREAMING,
+            priority=TaskPriority.LOW,
+            config={
+                "mode": "document", "doc_id": f"documents/{self.role_id}/{slug}", "conversation_text": text,
+                "quality_level": "basic", "source": "conversation", "role_id": self.role_id,
+                "metadata": {"source": "owner_document", "origin": origin, "title": title},
+            },
+            description=f"Ingest {title!r} into {self.role_id}'s knowledge",
+            created_by="system",
+        )
+        if not self._scheduler.add_task(task):
+            raise docs.DocumentAccessError(
+                f"{task.id} is already queued or done (same text); nothing new was queued")
+        logger.info("[role_chat] %s queued ingestion %s from %s", self.role_id, task.id, origin)
+        return json.dumps({"success": True, "task_id": task.id, "chars": len(text),
+                           "note": "processed in the background; not searchable yet"}, ensure_ascii=False)
+
     async def _execute_tool(self, name: str, args: Dict[str, Any]) -> str:
         """Execute a single chat tool and return its result as a JSON string."""
         # knowledge_search and task_search are handled locally
@@ -890,6 +1034,8 @@ class RoleChatSession:
             except Exception as e:
                 return json.dumps({"success": False, "error": str(e)})
 
+        if name in ("list_documents", "read_document", "ingest_document", "fetch_url"):
+            return await self._document_or_url_tool(name, args)
         if name == "route_to_role":
             return self._route_to_role(args)
         if name == "routed_tasks":
