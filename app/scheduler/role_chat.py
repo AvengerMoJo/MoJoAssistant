@@ -37,6 +37,7 @@ from app.roles.owner_context import load_owner_profile, build_owner_context_slic
 logger = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 10    # conversation turns carried into context
+EARLIER_CONTEXT_CHARS = 6000  # cap on carried-over text from previous days
 MAX_KU_ITEMS = 8          # knowledge units injected as context
 MAX_KU_QUOTE_CHARS = 200  # truncate long KU quotes
 MAX_CHAT_ITERATIONS = 5   # max tool-call iterations per exchange
@@ -675,6 +676,46 @@ class RoleChatSession:
     # Message building                                                     #
     # ------------------------------------------------------------------ #
 
+    def _earlier_exchanges(self, want: int) -> str:
+        """The newest `want` exchanges from this hub's earlier daily sessions, as text. "" when none apply.
+
+        Only sessions of the same family (same role, same hub: `hub_<role>_<date>[_n]`) and the same session
+        type are used, so an owner chat never picks up a member chat.
+        """
+        if want <= 0:
+            return ""
+        family = re.sub(r"_\d{8}(_\d+)?$", "", self.session_id)
+        if family == self.session_id:  # not a dated hub session: no carry-over
+            return ""
+        wanted_type = {InteractionMode.OWNER_HUB: "owner_hub", InteractionMode.MEMBER_HUB: "member_hub"}.get(self.mode)
+        if wanted_type is None:
+            return ""
+        prior = []
+        for f in self._session_dir.glob(f"{family}_*.json"):
+            if f == self._session_file or not re.fullmatch(rf"{re.escape(family)}_\d{{8}}(_\d+)?", f.stem):
+                continue
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+            except Exception as e:
+                logger.warning(f"RoleChatSession: cannot read {f.name} for carry-over: {e}")
+                continue
+            if d.get("session_type") == wanted_type and d.get("exchanges"):
+                prior.append((d.get("last_active") or d.get("started_at") or "", f.stem, d["exchanges"]))
+        prior.sort(key=lambda t: t[0])
+        picked: List[tuple] = []
+        for _, name, exchanges in prior:
+            picked += [(name, e) for e in exchanges]
+        lines, used = [], 0
+        for name, e in reversed(picked[-want:]):
+            day = name.rsplit("_", 1)[-1] if name.rsplit("_", 1)[-1].isdigit() and len(name.rsplit("_", 1)[-1]) == 8 else name[-8:]
+            block = (f"[{day}] Owner: {str(e.get('user', ''))[:500]}\n"
+                     f"[{day}] You: {str(e.get('assistant', ''))[:700]}")
+            if used + len(block) > EARLIER_CONTEXT_CHARS:
+                break
+            lines.append(block)
+            used += len(block)
+        return "\n\n".join(reversed(lines))
+
     def _build_messages(
         self,
         system_prompt: str,
@@ -703,6 +744,17 @@ class RoleChatSession:
         messages: List[Dict[str, str]] = [
             {"role": "system", "content": system_content}
         ]
+
+        # Hub sessions are one file per day, so a new day starts with no history. Carry the tail of the
+        # previous days' conversation into the prompt as context (never into today's file, so dreaming does
+        # not ingest it twice).
+        earlier = self._earlier_exchanges(MAX_HISTORY_TURNS - len(history[-MAX_HISTORY_TURNS:]))
+        if earlier:
+            messages[0]["content"] += (
+                "\n\n## Earlier conversation (previous days, carried over for continuity)\n"
+                "These happened before today's chat. Use them to follow what the owner means; "
+                "do not repeat them back unless asked.\n" + earlier
+            )
 
         for exchange in history[-MAX_HISTORY_TURNS:]:
             messages.append({"role": "user", "content": exchange["user"]})

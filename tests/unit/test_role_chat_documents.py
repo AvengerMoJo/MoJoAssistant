@@ -117,3 +117,46 @@ def test_knowledge_search_matches_words_in_any_order(mem):
         {"core_meaning": "The 2025 resolution card was written last year.", "source": "card"}]}))
     assert len(chat()._search_knowledge("last year's resolution")) == 1
     assert chat()._search_knowledge("resolution zebra") == []
+
+
+# ---- hub carry-over of earlier days ----
+
+def _write_session(mem, sid, ex, stype="owner_hub", active="2026-12-16T10:00:00"):
+    d = mem / "roles" / "anna" / "chat_history"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{sid}.json").write_text(json.dumps({"session_id": sid, "session_type": stype, "last_active": active,
+                                               "exchanges": [{"user": u, "assistant": a} for u, a in ex]}))
+
+
+def _hub(sid):
+    return RoleChatSession(role_id="anna", session_id=sid, mode=InteractionMode.OWNER_HUB)
+
+
+def _prompt(c, history=()):
+    return c._build_messages("SYS", "", "", list(history), "hi")[0]["content"]
+
+
+def test_new_day_carries_yesterdays_tail(mem):
+    _write_session(mem, "hub_anna_20261215", [("resolution card?", "it is in content/")])
+    p = _prompt(_hub("hub_anna_20261216"))
+    assert "Earlier conversation" in p and "resolution card?" in p and "[20261215]" in p
+
+
+def test_carry_over_skips_other_hubs_current_session_and_non_hub(mem):
+    _write_session(mem, "hub_anna_20261215", [("member secret", "x")], stype="member_hub")
+    _write_session(mem, "hub_anna_20261216", [("today's own", "y")])
+    assert "Earlier conversation" not in _prompt(_hub("hub_anna_20261216"))
+    _write_session(mem, "hub_anna_20261214", [("old owner chat", "z")])
+    assert "old owner chat" in _prompt(_hub("hub_anna_20261216"))
+    assert "member secret" not in _prompt(_hub("hub_anna_20261216"))
+    c = RoleChatSession(role_id="anna", session_id="chat_anna_1", mode=InteractionMode.ROLE_CHAT)
+    assert "Earlier conversation" not in _prompt(c)
+
+
+def test_carry_over_fills_only_the_missing_turns_and_stays_unsaved(mem):
+    _write_session(mem, "hub_anna_20261215", [(f"q{i}", f"a{i}") for i in range(20)])
+    today = [{"user": f"t{i}", "assistant": f"r{i}"} for i in range(8)]
+    p = _prompt(_hub("hub_anna_20261216"), today)
+    assert "q19" in p and "q18" in p and "q17" not in p  # 10 - 8 = 2 carried
+    assert not (mem / "roles" / "anna" / "chat_history" / "hub_anna_20261216.json").exists()
+    assert "Earlier conversation" not in _prompt(_hub("hub_anna_20261216"), today * 2)  # full history today
