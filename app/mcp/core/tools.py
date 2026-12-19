@@ -2384,6 +2384,7 @@ Agent resumes within seconds.
             search_types = all_types
 
         results: Dict[str, Any] = {}
+        errors: Dict[str, str] = {}
         if not getattr(self.memory_service, "is_available", True):
             reason = getattr(self.memory_service, "reason", "Memory provider unavailable")
             return {
@@ -2418,7 +2419,10 @@ Agent resumes within seconds.
                 conv.sort(key=lambda x: float(x.get("relevance", 0)), reverse=True)
                 results["conversations"] = conv[:limit_per_type]
             except Exception as e:
+                import logging
+                logging.getLogger(__name__).exception("search_memory: conversations search failed")
                 results["conversations"] = []
+                errors["conversations"] = f"{type(e).__name__}: {e}"
 
         if "documents" in search_types:
             try:
@@ -2427,7 +2431,10 @@ Agent resumes within seconds.
                 )
                 results["documents"] = docs[:limit_per_type]
             except Exception as e:
+                import logging
+                logging.getLogger(__name__).exception("search_memory: documents search failed")
                 results["documents"] = []
+                errors["documents"] = f"{type(e).__name__}: {e}"
 
         # Truncate content fields so large documents don't flood the context.
         # Callers can pass max_content_chars=0 to get full text.
@@ -2440,9 +2447,20 @@ Agent resumes within seconds.
                         item["content_truncated"] = True
 
         total = sum(len(v) for v in results.values())
+        if errors:
+            # A failed search is not an empty memory: say so, never report "empty".
+            return {
+                "status": "error",
+                "query": query,
+                "types_searched": search_types,
+                "results": results,
+                "total": total,
+                "errors": errors,
+                "message": "Memory search failed for: " + ", ".join(sorted(errors)),
+            }
         message = None
         if total == 0:
-            message = "Your memory model is empty. Add conversations/documents first."
+            message = "No match found for this query."
         return {
             "status": "ok",
             "query": query,
