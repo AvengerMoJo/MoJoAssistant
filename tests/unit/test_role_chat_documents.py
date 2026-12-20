@@ -160,3 +160,20 @@ def test_carry_over_fills_only_the_missing_turns_and_stays_unsaved(mem):
     assert "q19" in p and "q18" in p and "q17" not in p  # 10 - 8 = 2 carried
     assert not (mem / "roles" / "anna" / "chat_history" / "hub_anna_20261216.json").exists()
     assert "Earlier conversation" not in _prompt(_hub("hub_anna_20261216"), today * 2)  # full history today
+
+
+def test_knowledge_search_reads_units_stored_under_content(tmp_path, monkeypatch):
+    """Units written by the current dreaming pipeline use `content`, older ones `core_meaning`."""
+    import json
+    from app.scheduler import role_chat
+
+    monkeypatch.setattr(role_chat, "get_memory_subpath", lambda *p: str(tmp_path.joinpath(*p)))
+    d = tmp_path / "roles" / "anna" / "knowledge_units" / "documents" / "anna" / "card"
+    d.mkdir(parents=True)
+    (d / "archive_v1.json").write_text(json.dumps({"knowledge_units": [
+        {"content": "We traveled to Dongbei for Chinese New Year.", "quote": "Dongbei", "source_doc_id": "documents/anna/card"},
+        {"core_meaning": "Older schema unit about Harbin lottery.", "quote": "", "source": "old"},
+    ]}))
+    s = role_chat.RoleChatSession("anna", session_id="t_unit_schema")
+    assert any("Dongbei" in r["content"] for r in s._search_knowledge("Dongbei"))
+    assert any("Harbin" in r["content"] for r in s._search_knowledge("Harbin"))

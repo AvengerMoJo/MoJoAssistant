@@ -410,6 +410,13 @@ def unbacked_dispatch_claim(text: str, targets: List[str], routed_task_ids: List
 
 
 
+
+def _unit_text(ku: Dict[str, Any]) -> str:
+    """Text of a knowledge unit. Older dreaming archives store it as `core_meaning`,
+    the current pipeline stores it as `content`; both are valid unit schemas."""
+    return (ku.get("core_meaning") or ku.get("content") or "").strip()
+
+
 class RoleChatSession:
     """
     One conversational session with a role.
@@ -531,7 +538,7 @@ class RoleChatSession:
         lines: list[str] = []
         for archive in archives:
             for ku in archive.get("knowledge_units", []):
-                meaning = (ku.get("core_meaning") or "").strip()
+                meaning = _unit_text(ku)
                 quote = (ku.get("quote") or "").strip()
                 if not meaning:
                     continue
@@ -820,9 +827,9 @@ class RoleChatSession:
                 except Exception:
                     continue
                 for ku in archive.get("knowledge_units", []):
-                    meaning = (ku.get("core_meaning") or "").strip()
+                    meaning = _unit_text(ku)
                     quote = (ku.get("quote") or "").strip()
-                    source = (ku.get("source") or "").strip()
+                    source = (ku.get("source") or ku.get("source_doc_id") or "").strip()
                     if not meaning:
                         continue
                     text = meaning + (f' — "{quote}"' if quote and quote != meaning else "")
