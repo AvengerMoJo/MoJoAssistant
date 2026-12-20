@@ -411,6 +411,21 @@ def unbacked_dispatch_claim(text: str, targets: List[str], routed_task_ids: List
 
 
 
+_QUERY_STOPWORDS = frozenset(
+    "the an of to in on and or is are was do did you your me my what which about for with it this that tell please".split()
+)
+
+
+def _query_hits(words: List[str], haystack: str) -> int:
+    """How many of the query words appear in the haystack (lowercase)."""
+    return sum(1 for w in words if w in haystack)
+
+
+def _min_hits(words: List[str]) -> int:
+    """A natural question rarely repeats a unit's exact words, so most (60%) of them must match, not all."""
+    return max(1, -(-len(words) * 6 // 10)) if words else 0
+
+
 def _unit_text(ku: Dict[str, Any]) -> str:
     """Text of a knowledge unit. Older dreaming archives store it as `core_meaning`,
     the current pipeline stores it as `content`; both are valid unit schemas."""
@@ -800,9 +815,11 @@ class RoleChatSession:
         """
         query_lower = query.strip().lower() if query else ""
         limit = min(int(limit or 5), 20)
-        # every word must appear, in any order: "last year's resolution" finds "resolution last year"
-        query_words = [w for w in re.findall(r"\w+", query_lower) if len(w) > 1]
-        results: List[Dict[str, Any]] = []
+        # most words must appear, in any order: "last year's resolution" finds "resolution last year";
+        # candidates are ranked by how many words they match, then by recency
+        query_words = [w for w in re.findall(r"\w+", query_lower) if len(w) > 1 and w not in _QUERY_STOPWORDS]
+        min_hits = _min_hits(query_words)
+        scored: List[tuple] = []  # (hits, result)
 
         # --- Source 1: role's distilled knowledge units ---
         # Use rglob to handle nested archive paths (reports/, sessions/, flat auto_dream_*)
@@ -815,8 +832,6 @@ class RoleChatSession:
             )
             seen_ku_parents: set = set()
             for archive_file in all_archives:
-                if len(results) >= limit:
-                    break
                 parent = archive_file.parent
                 if parent in seen_ku_parents:
                     continue
@@ -833,53 +848,52 @@ class RoleChatSession:
                     if not meaning:
                         continue
                     text = meaning + (f' — "{quote}"' if quote and quote != meaning else "")
-                    if query_words and not all(w in (text + " " + source).lower() for w in query_words):
+                    hits = _query_hits(query_words, (text + " " + source).lower())
+                    if query_words and hits < min_hits:
                         continue
-                    results.append({
+                    scored.append((hits, {
                         "type": "knowledge_unit",
                         "source": source,
                         "content": text,
                         "created_at": (ku.get("created_at") or archive.get("created_at") or "")[:19],
-                    })
-                    if len(results) >= limit:
-                        break
+                    }))
 
         # --- Source 2: this role's task completion reports ---
-        if len(results) < limit:
-            reports_dir = Path(get_memory_subpath("task_reports"))
-            if reports_dir.exists():
-                for report_file in sorted(
-                    reports_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
-                ):
-                    try:
-                        with open(report_file, encoding="utf-8") as f:
-                            report = json.load(f)
-                    except Exception:
+        reports_dir = Path(get_memory_subpath("task_reports"))
+        if reports_dir.exists():
+            for report_file in sorted(
+                reports_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
+            ):
+                try:
+                    with open(report_file, encoding="utf-8") as f:
+                        report = json.load(f)
+                except Exception:
+                    continue
+                # Enforce role isolation
+                if report.get("role_id") != self.role_id:
+                    continue
+                hits = 0
+                if query_words:
+                    hay = " ".join((report.get(k) or "") for k in ("goal", "content", "summary")).lower()
+                    hits = _query_hits(query_words, hay)
+                    if hits < min_hits:
                         continue
-                    # Enforce role isolation
-                    if report.get("role_id") != self.role_id:
-                        continue
-                    if query_words:
-                        hay = " ".join((report.get(k) or "") for k in ("goal", "content", "summary")).lower()
-                        if not all(w in hay for w in query_words):
-                            continue
-                    # Prefer v2 summary; fall back to legacy content for old reports
-                    snippet = report.get("summary") or report.get("content", "")
-                    results.append({
-                        "type": "task_report",
-                        "task_id": report.get("task_id", ""),
-                        "goal": report.get("goal", ""),
-                        "status": report.get("status", ""),
-                        "created_at": (report.get("created_at") or "")[:19],
-                        "content": snippet,
-                        "completed": report.get("completed", []),
-                        "findings": report.get("findings", []),
-                        "schema_version": report.get("schema_version", "v1"),
-                    })
-                    if len(results) >= limit:
-                        break
+                # Prefer v2 summary; fall back to legacy content for old reports
+                snippet = report.get("summary") or report.get("content", "")
+                scored.append((hits, {
+                    "type": "task_report",
+                    "task_id": report.get("task_id", ""),
+                    "goal": report.get("goal", ""),
+                    "status": report.get("status", ""),
+                    "created_at": (report.get("created_at") or "")[:19],
+                    "content": snippet,
+                    "completed": report.get("completed", []),
+                    "findings": report.get("findings", []),
+                    "schema_version": report.get("schema_version", "v1"),
+                }))
 
-        return results
+        scored.sort(key=lambda pair: -pair[0])  # stable: equal hits keep their newest-first order
+        return [r for _, r in scored[:limit]]
 
     def _routed_tasks(self, args: Dict[str, Any]) -> str:
         """Status and answer of the tasks this role routed for the owner. Read-only; only those tasks."""

@@ -177,3 +177,23 @@ def test_knowledge_search_reads_units_stored_under_content(tmp_path, monkeypatch
     s = role_chat.RoleChatSession("anna", session_id="t_unit_schema")
     assert any("Dongbei" in r["content"] for r in s._search_knowledge("Dongbei"))
     assert any("Harbin" in r["content"] for r in s._search_knowledge("Harbin"))
+
+
+def test_knowledge_search_answers_a_natural_question_and_ranks_by_matches(tmp_path, monkeypatch):
+    """A question rarely repeats a unit's exact words: most words must match, the best match comes first."""
+    import json
+    from app.scheduler import role_chat
+
+    monkeypatch.setattr(role_chat, "get_memory_subpath", lambda *p: str(tmp_path.joinpath(*p)))
+    d = tmp_path / "roles" / "anna" / "knowledge_units" / "documents" / "anna" / "card"
+    d.mkdir(parents=True)
+    (d / "archive_v1.json").write_text(json.dumps({"knowledge_units": [
+        {"content": "The 2025 card mentions a Harbin lottery.", "source_doc_id": "documents/anna/card"},
+        {"content": "Our annual letter for Christmas 2025 opens with a greeting.", "source_doc_id": "documents/anna/card"},
+        {"content": "Unrelated note about the weather.", "source_doc_id": "documents/anna/card"},
+    ]}))
+    s = role_chat.RoleChatSession("anna", session_id="t_ranked_search")
+    found = s._search_knowledge("What do you remember about the Christmas 2025 letter?")
+    assert found and "Christmas 2025" in found[0]["content"]  # 3 of 3 words beats the 1-word 2025 unit
+    assert not any("weather" in r["content"] for r in found)
+    assert s._search_knowledge("resolution zebra quokka") == []
