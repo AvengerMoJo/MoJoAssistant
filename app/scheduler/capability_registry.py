@@ -1259,6 +1259,12 @@ class CapabilityRegistry:
         except Exception as e:
             return {"success": False, "error": f"Failed to read task report: {e}"}
 
+    def _inherited_ceiling(self) -> Optional[str]:
+        """The permission ceiling of the task now calling a tool that creates tasks; its children may not exceed it."""
+        task_id = _cv_task_id.get()
+        parent = self._scheduler.get_task(task_id) if (self._scheduler and task_id) else None
+        return (parent.config or {}).get("permission_ceiling") if parent is not None else None
+
     async def _scheduler_add_task(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """Schedule a new task for another agent role."""
         if not self._scheduler:
@@ -1292,6 +1298,8 @@ class CapabilityRegistry:
         config: Dict[str, Any] = {"goal": goal, "role_id": role_id}
         if args.get("available_tools"):
             config["available_tools"] = args["available_tools"]
+        if self._inherited_ceiling():
+            config["permission_ceiling"] = self._inherited_ceiling()
         for _key in ("project_label", "repo", "git_url", "server_id",
                      "sandbox_required", "sandbox_name", "working_dir",
                      "prepare_hook", "hook_params", "post_task_hook", "post_task_hook_params"):
@@ -1660,6 +1668,9 @@ class CapabilityRegistry:
                     "feedback": spec_result.feedback,
                 }
 
+        # A subtask never runs above the level its parent was approved for (also when it waits for a proposal gate).
+        _ceiling = self._inherited_ceiling()
+
         # Gate tasks that touch protected infrastructure paths
         matched_paths = self._check_protected_paths(goal)
         if matched_paths:
@@ -1680,7 +1691,8 @@ class CapabilityRegistry:
                         "priority": "medium",
                         "config": {"goal": goal, "role_id": role_id,
                                    **({"available_tools": args["available_tools"]}
-                                      if args.get("available_tools") else {})},
+                                      if args.get("available_tools") else {}),
+                                   **({"permission_ceiling": _ceiling} if _ceiling else {})},
                     },
                 },
                 resources=TaskResources(),
@@ -1703,6 +1715,8 @@ class CapabilityRegistry:
         config: Dict[str, Any] = {"goal": goal, "role_id": role_id}
         if args.get("available_tools"):
             config["available_tools"] = args["available_tools"]
+        if _ceiling:
+            config["permission_ceiling"] = _ceiling
 
         # project_id auto-resolves project_label/git_url from the Project's linked
         # workspace, so a dispatcher doesn't have to know/guess it (this is what a

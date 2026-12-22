@@ -52,9 +52,9 @@ _CHAT_TOOL_ACCESS: Dict[str, List[str]] = {
     "knowledge": ["knowledge_search"],
     # Roster and routing. Only modes whose contract allows "orchestration" (the owner hub) expose them;
     # the general dispatch tools stay out of chat.
-    "orchestration": ["list_roles", "route_to_role", "routed_tasks", "answer_routed_task"],
+    "orchestration": ["list_roles", "route_to_role", "routed_tasks", "answer_routed_task", "file_request", "consult_role"],
     # Owner hub only (interaction_mode). Read-only documents inside owner-allowed folders, and the web.
-    "file": ["list_documents", "read_document", "ingest_document"],
+    "file": ["list_documents", "read_document", "ingest_document", "write_document", "remember"],
     "web": ["web_search", "fetch_url"],
 }
 
@@ -96,6 +96,80 @@ _TOOL_DEFS: Dict[str, Dict] = {
                     "answer": {"type": "string", "description": "The owner's answer, in their own words"},
                 },
                 "required": ["task_id", "answer"],
+            },
+        },
+    },
+    "file_request": {
+        "type": "function",
+        "function": {
+            "name": "file_request",
+            "description": (
+                "File the owner's request for the planner. Call it once, after the owner agreed to what you "
+                "said back to them. It is screened, planned by the project manager, and shown to the owner "
+                "for approval before anything runs; you never carry the work out. Returns a request id, or "
+                "the reason it was refused."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "The request in the owner's own words, with only context you got from them or your tools"},
+                    "source": {"type": "string", "enum": ["owner_words", "untrusted_content"],
+                               "description": "owner_words if the idea is the owner's; untrusted_content if it came from a web page, document or another person"},
+                },
+                "required": ["text", "source"],
+            },
+        },
+    },
+    "consult_role": {
+        "type": "function",
+        "function": {
+            "name": "consult_role",
+            "description": (
+                "Talk a question over with another assistant to help the owner decide. The conversation and its "
+                "outcome are recorded for the owner's one-on-one review. Settles small matters only: anything that "
+                "changes something must go through file_request. Pass consult_id to continue an earlier consult."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "role_id": {"type": "string", "description": "Assistant to consult (see list_roles)"},
+                    "question": {"type": "string", "description": "What you want their view on, with the context they need"},
+                    "consult_id": {"type": "string", "description": "Continue this consult"},
+                },
+                "required": ["role_id", "question"],
+            },
+        },
+    },
+    "remember": {
+        "type": "function",
+        "function": {
+            "name": "remember",
+            "description": (
+                "Keep a short note of a fact, preference or decision the owner told you or confirmed, so "
+                "knowledge_search finds it right away. Never a guess, a claim about the system's state, or a secret."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"note": {"type": "string", "description": "One or two sentences, in plain words"}},
+                "required": ["note"],
+            },
+        },
+    },
+    "write_document": {
+        "type": "function",
+        "function": {
+            "name": "write_document",
+            "description": (
+                "Save a new draft (card, letter, notes) as a text file in the owner's drafts folder. It never "
+                "overwrites: if the name exists the text is saved as the next version (v2, v3...). Returns the path."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Short file name, for example christmas_card_2026"},
+                    "text": {"type": "string", "description": "The full text of the draft"},
+                },
+                "required": ["name", "text"],
             },
         },
     },
@@ -412,6 +486,8 @@ _DISPATCH_CLAIM = re.compile(
     re.IGNORECASE,
 )
 
+_REFERENCE_BEFORE = re.compile(r"\b(tasks?|requests?|ones?|that|which|those|these|things?|all)\s+$", re.IGNORECASE)
+
 UNBACKED_CLAIM_NOTICE = (
     "\n\n[Nothing was sent: no task was created for this reply, so no other assistant has your request. "
     "Ask again with the assistant's name, for example \"route this to Paul\".]"
@@ -422,7 +498,10 @@ def unbacked_dispatch_claim(text: str, targets: List[str], routed_task_ids: List
     """True when `text` claims a hand-off to another assistant but no task was created this turn."""
     if routed_task_ids or not text:
         return False
-    if not _DISPATCH_CLAIM.search(text):
+    # "the tasks I routed to Paul" refers to earlier work; only "I routed it / I'm routing this" claims a new hand-off.
+    claims = [m for m in _DISPATCH_CLAIM.finditer(text)
+              if not _REFERENCE_BEFORE.search(text[max(0, m.start() - 14):m.start()])]
+    if not claims:
         return False
     lowered = text.lower()
     return any(t.lower() in lowered for t in targets) or "task id" in lowered
@@ -434,6 +513,22 @@ def unbacked_dispatch_claim(text: str, targets: List[str], routed_task_ids: List
 _QUERY_STOPWORDS = frozenset(
     "the an of to in on and or is are was do did you your me my what which about for with it this that tell please".split()
 )
+
+
+_CJK_RUN = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]+|[^\u3400-\u9fff\uf900-\ufaff]+")
+
+
+def _query_terms(text: str) -> List[str]:
+    """Search terms of a query: words as written, and for Chinese/Japanese text overlapping character pairs,
+    because those scripts have no spaces for \\w+ to split on."""
+    terms: List[str] = []
+    for token in re.findall(r"\w+", (text or "").lower()):
+        for seg in _CJK_RUN.findall(token):
+            if "\u3400" <= seg[0] <= "\u9fff" or "\uf900" <= seg[0] <= "\ufaff":
+                terms += [seg] if len(seg) == 1 else [seg[i:i + 2] for i in range(len(seg) - 1)]
+            elif len(seg) > 1 and seg not in _QUERY_STOPWORDS:
+                terms.append(seg)
+    return list(dict.fromkeys(terms))
 
 
 def _query_hits(words: List[str], haystack: str) -> int:
@@ -475,8 +570,10 @@ class RoleChatSession:
         routable_roles: Optional[List[str]] = None,
         route_brief: str = "",
         route_briefs: Optional[Dict[str, str]] = None,
+        intake: Optional[Any] = None,
     ):
         self.role_id = role_id
+        self._intake = intake                  # IntakeService: file_request (owner hub only)
         self.mode = mode
         # Widest place this role's chat data may go (DATA_SCOPES); None = unrestricted. Set in the role file.
         self._max_data_scope: Optional[str] = (RoleManager().get(role_id) or {}).get("data_scope")
@@ -774,6 +871,9 @@ class RoleChatSession:
         if activity_context:
             system_content += f"\n\n{activity_context}"
 
+        if self.mode == InteractionMode.OWNER_ONE_ON_ONE:
+            system_content += self._consults_context()
+
         system_content += (
             "\n\n## Mode: direct conversation\n"
             "You are talking directly with the user, not executing a task. "
@@ -820,8 +920,11 @@ class RoleChatSession:
         for category in capabilities:
             if category in contract.allowed_tool_categories:
                 names.extend(_CHAT_TOOL_ACCESS.get(category, []))
+        owner_only = {"answer_routed_task", "file_request", "consult_role"}
         if self.mode != InteractionMode.OWNER_HUB:
-            names = [n for n in names if n != "answer_routed_task"]  # only the owner can answer for the owner
+            names = [n for n in names if n not in owner_only]  # only the owner's own channel files, answers, consults
+        else:
+            names = [n for n in names if n != "route_to_role"]  # the owner hub files requests; it never creates tasks
         return [_TOOL_DEFS[n] for n in names if n in _TOOL_DEFS]
 
     def _search_knowledge(self, query: str = "", limit: int = 5) -> List[Dict[str, Any]]:
@@ -839,9 +942,18 @@ class RoleChatSession:
         limit = min(int(limit or 5), 20)
         # most words must appear, in any order: "last year's resolution" finds "resolution last year";
         # candidates are ranked by how many words they match, then by recency
-        query_words = [w for w in re.findall(r"\w+", query_lower) if len(w) > 1 and w not in _QUERY_STOPWORDS]
+        query_words = _query_terms(query_lower)
         min_hits = _min_hits(query_words)
         scored: List[tuple] = []  # (hits, result)
+
+        # --- Source 0: notes the owner asked this role to remember (searchable at once, newest first) ---
+        from app.scheduler import chat_writes
+        for note in chat_writes.read_notes(self.role_id):
+            hits = _query_hits(query_words, note["note"].lower())
+            if query_words and hits < min_hits:
+                continue
+            scored.append((hits, {"type": "note", "source": f"note {note['ts'][:10]}", "content": note["note"],
+                                  "created_at": note["ts"][:19]}))
 
         # --- Source 1: role's distilled knowledge units ---
         # Use rglob to handle nested archive paths (reports/, sessions/, flat auto_dream_*)
@@ -971,6 +1083,68 @@ class RoleChatSession:
         logger.info("[role_chat] %s relayed the owner's answer to routed task %s", self.role_id, task_id)
         return json.dumps({"success": True, "task_id": task_id, "status": result.get("status")}, ensure_ascii=False)
 
+    def _consults_context(self) -> str:
+        """Consults this role held since the last one-on-one, for the owner to review. Shown once, then marked reviewed."""
+        from app.scheduler import consult
+        pending = consult.unreviewed(self.role_id)
+        if not pending:
+            return ""
+        lines = ["\n\n## Consults since your last check-in (the owner has not reviewed these)\n"
+                 "Walk the owner through each: what was asked, what was said, and what was decided. "
+                 "Anything marked NEEDS OWNER was not settled and waits for them."]
+        for rec in pending:
+            last = rec["turns"][-1] if rec["turns"] else {}
+            flag = " [NEEDS OWNER]" if rec.get("needs_owner") else ""
+            lines.append(f"- {rec['started_at'][:16]} with {rec['target']}{flag}: asked \"{(rec['turns'][0]['question'] if rec['turns'] else '')[:160]}\"; "
+                         f"{rec['target']} said \"{last.get('answer', '')[:300]}\"; decision: {rec.get('decision') or 'none'}.")
+            consult.mark_reviewed(rec)
+        return "\n".join(lines)
+
+    async def _consult_role(self, args: Dict[str, Any]) -> str:
+        from app.scheduler import consult
+        if self.mode != InteractionMode.OWNER_HUB:
+            return json.dumps({"success": False, "error": "only the owner's own channel can start a consult"})
+        try:
+            out = await consult.run_consult(self.role_id, (args.get("role_id") or "").strip(), args.get("question", ""),
+                                            (args.get("consult_id") or "").strip(), getattr(self, "_resource_manager", None))
+        except Exception as e:
+            logger.warning("[role_chat] consult failed: %s", e, exc_info=True)
+            out = {"success": False, "error": f"the consult failed: {e}"}
+        return json.dumps(out, ensure_ascii=False)
+
+    def _remember(self, args: Dict[str, Any]) -> str:
+        from app.scheduler import chat_writes, chat_documents as docs
+        try:
+            return json.dumps({"success": True, **chat_writes.remember_note(self.role_id, args.get("note", ""), self.session_id)})
+        except docs.DocumentAccessError as e:
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _write_document(self, args: Dict[str, Any]) -> str:
+        from app.scheduler import chat_writes, chat_documents as docs
+        try:
+            return json.dumps({"success": True, **chat_writes.write_draft(self.role_id, args.get("name", ""), args.get("text", ""))})
+        except docs.DocumentAccessError as e:
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _file_request(self, args: Dict[str, Any]) -> str:
+        """File an owner request with the intake service. Only the owner's own channel may."""
+        def fail(msg: str, **extra) -> str:
+            return json.dumps({"success": False, "error": msg, **extra}, ensure_ascii=False)
+
+        if self.mode != InteractionMode.OWNER_HUB:
+            return fail("only the owner's own channel can file a request")
+        if self._intake is None:
+            return fail("the intake service is not available in this channel, so nothing was filed")
+        try:
+            out = self._intake.file_request(args.get("text", ""), args.get("source", ""), via=self.role_id,
+                                            session_id=self.session_id)
+        except Exception as e:
+            logger.warning("[role_chat] file_request failed: %s", e, exc_info=True)
+            return fail(f"the request could not be filed: {e}")
+        if out.get("success"):
+            self._routed_this_turn.append(out["request_id"])
+        return json.dumps(out, ensure_ascii=False)
+
     def _route_to_role(self, args: Dict[str, Any]) -> str:
         """Create a scheduler task for another role from the owner's message. Fails with a reason; no substitute role."""
         from app.scheduler.models import Task, TaskPriority, TaskResources, TaskType
@@ -979,6 +1153,9 @@ class RoleChatSession:
         def fail(msg: str, **extra) -> str:
             return json.dumps({"success": False, "error": msg, **extra}, ensure_ascii=False)
 
+        if self.mode != InteractionMode.MEMBER_HUB:
+            return fail("only a member's chat hands requests on this way; the owner hub files a request "
+                        "(file_request) so it is screened, planned and approved")
         target = (args.get("role_id") or "").strip()
         message = (args.get("message") or "").strip()
         if not target or not message:
@@ -990,29 +1167,14 @@ class RoleChatSession:
                    if r != self.role_id]
         if target not in known or target not in allowed:
             return fail(f"cannot route to {target!r}", available=[r for r in allowed if r in known])
-        if self.mode == InteractionMode.MEMBER_HUB:
-            goal = (
-                f"Request from a member (not the owner), sent through {self.role_id} on Telegram:\n"
-                f'"""\n{message}\n"""\n'
-                f"{self._route_brief}\n"
-                "Scope: handle this within your own role, as the brief says.\n"
-                "Done when: the request has been acted on as the brief says, or the owner has been asked one specific question.\n"
-                "Verify by: re-reading the request and checking that every point it raised is covered in what you report to the owner."
-            )
-        elif target in self._route_briefs:
-            goal = (
-                f"Owner request, sent from the owner's phone through {self.role_id} (their personal assistant):\n"
-                f'"""\n{message}\n"""\n'
-                f"{self._route_briefs[target]}"
-            )
-        else:
-            goal = (
-                f"Owner request, sent from the owner's phone through {self.role_id} (their personal assistant):\n"
-                f'"""\n{message}\n"""\n'
-                "Scope: handle this within your own role. If it belongs to another role, say which one instead of doing it.\n"
-                "Done when: you have replied to the owner with a clear answer or plan, or asked the owner one specific question.\n"
-                "Verify by: re-reading the request and checking that every point it raised is addressed in your reply."
-            )
+        goal = (
+            f"Request from a member (not the owner), sent through {self.role_id} on Telegram:\n"
+            f'"""\n{message}\n"""\n'
+            f"{self._route_brief}\n"
+            "Scope: handle this within your own role, as the brief says.\n"
+            "Done when: the request has been acted on as the brief says, or the owner has been asked one specific question.\n"
+            "Verify by: re-reading the request and checking that every point it raised is covered in what you report to the owner."
+        )
         spec = classify_goal(goal)
         if not spec.passed:
             return fail("spec_quality_gate", missing=spec.missing, feedback=spec.feedback)
@@ -1160,6 +1322,14 @@ class RoleChatSession:
             return self._routed_tasks(args)
         if name == "answer_routed_task":
             return self._answer_routed_task(args)
+        if name == "file_request":
+            return self._file_request(args)
+        if name == "consult_role":
+            return await self._consult_role(args)
+        if name == "remember":
+            return self._remember(args)
+        if name == "write_document":
+            return self._write_document(args)
 
         # refer_to_role — cross-role referral
         if name == "refer_to_role":
@@ -1316,6 +1486,7 @@ class RoleChatSession:
             {role_id, session_id, response, context_used: {knowledge_units, history_turns, tool_calls}}
         """
         self._routed_this_turn = []
+        self._resource_manager = resource_manager  # consult_role needs it for the consulted assistant's call
         role = RoleManager().get(self.role_id)
         if role is None:
             return {

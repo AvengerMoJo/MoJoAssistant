@@ -1133,7 +1133,8 @@ class AgenticExecutor:
         #          technical writing (Python signatures in backticks, markdown tables).
         # Both phases surface via ask_user (WAITING_FOR_INPUT) instead of hard-failing,
         # so the user can approve or add tools without losing the task.
-        _gap_resume_skip = config.get("resume_from_task_id")
+        # A planning-only task executes nothing (ceiling L0), so the shell checks do not apply to it.
+        _gap_resume_skip = config.get("resume_from_task_id") or config.get("planning_only")
         if not _gap_resume_skip:
             gap_result = self._gap_checker.check(goal, enabled_tool_names, role)
             for w in gap_result.warnings:
@@ -1237,6 +1238,10 @@ class AgenticExecutor:
                 budget=int(task_danger_budget) if task_danger_budget else None,
             )
             self._log(f"Gate reset on failed resume for task {task.id}")
+
+        # The approved permission level travels with the task (fresh start and every resume).
+        if config.get("permission_ceiling"):
+            self._gate.set_ceiling(task.id, config["permission_ceiling"])
 
         if resume_from:
             messages, start_iteration = self._load_resume_messages(

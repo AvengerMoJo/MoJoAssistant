@@ -1,5 +1,4 @@
-"""Owner hub: a routed request can carry per-role triage instructions, and a reply that claims a
-hand-off without a created task is marked as not sent."""
+"""Owner hub: a reply that claims a hand-off without a filed request or created task is marked as not sent."""
 import json
 from unittest.mock import MagicMock, patch
 
@@ -29,36 +28,6 @@ def route(chat, target="paul", message="Please get the Medium card for me and as
         return json.loads(chat._route_to_role({"role_id": target, "message": message}))
 
 
-def test_route_brief_replaces_the_default_scope_and_passes_the_spec_gate(tmp_path, monkeypatch):
-    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
-    scheduler = MagicMock()
-    scheduler.add_task.return_value = True
-    chat = owner_chat({"paul": TRIAGE}, scheduler)
-    out = route(chat)
-    assert out["success"] and out["role_id"] == "paul"
-    goal = scheduler.add_task.call_args[0][0].config["goal"]
-    assert "TRIAGE-BRIEF" in goal and "Medium card" in goal
-    assert "instead of doing it" not in goal  # the default "say which role, don't do it" scope is gone
-    assert chat._routed_this_turn == [out["task_id"]]
-
-
-def test_without_a_brief_the_default_scope_is_unchanged(tmp_path, monkeypatch):
-    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
-    scheduler = MagicMock()
-    scheduler.add_task.return_value = True
-    out = route(owner_chat({}, scheduler))
-    assert out["success"]
-    assert "instead of doing it" in scheduler.add_task.call_args[0][0].config["goal"]
-
-
-def test_a_brief_missing_the_spec_lines_is_refused_not_patched(tmp_path, monkeypatch):
-    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
-    scheduler = MagicMock()
-    out = route(owner_chat({"paul": "Triage it."}, scheduler))
-    assert not out["success"] and out["error"] == "spec_quality_gate"
-    scheduler.add_task.assert_not_called()
-
-
 @pytest.mark.parametrize("text", [
     "Decision: I am routing the request to Paul with the Medium link.",
     "I've sent it to Paul and Scott; you'll get the task id soon.",
@@ -76,6 +45,11 @@ def test_claim_without_a_created_task_is_flagged(text):
 ])
 def test_real_dispatches_offers_and_questions_are_not_flagged(text, routed):
     assert not unbacked_dispatch_claim(text, ["paul"], routed)
+
+
+def test_a_reference_to_earlier_tasks_is_not_a_new_claim():
+    assert not unbacked_dispatch_claim("All five tasks I routed to Paul are still waiting on you (task id 1).", ["paul"], [])
+    assert unbacked_dispatch_claim("I routed it to Paul. Task id 7.", ["paul"], [])
 
 
 def test_exchange_marks_a_false_claim_and_saves_the_marked_text(tmp_path, monkeypatch):

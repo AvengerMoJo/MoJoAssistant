@@ -13,6 +13,7 @@ ROLE_CHAT               Same defaults as dashboard_chat unless mode_overlays exp
 OWNER_ONE_ON_ONE        Growth check-in between owner and a role — session tagged for bonsai.
 OWNER_HUB               Owner's working channel with the personal assistant (Telegram) — the opposite of
                         dashboard_chat: exchanges are kept as memory and the owner's decisions are noted.
+CONSULT                 One assistant asks another for a view (recorded, read-only, settles small matters only).
 MEMBER_HUB              A non-owner person's private channel with one fixed assistant (Telegram) — plain language,
                         requests are handed to the team with route_to_role after the person confirms.
 SCHEDULER_AGENTIC_TASK  Full execution surface — planning, tools, orchestration.
@@ -39,6 +40,7 @@ class InteractionMode(str, Enum):
     OWNER_ONE_ON_ONE = "owner_one_on_one"
     OWNER_HUB = "owner_hub"
     MEMBER_HUB = "member_hub"
+    CONSULT = "consult"
     SCHEDULER_AGENTIC_TASK = "scheduler_agentic_task"
     DIRECT_MCP_COMMAND = "direct_mcp_command"
 
@@ -133,8 +135,10 @@ so it is worth being precise.
 - Keep replies short and direct; the owner reads them on a phone.
 - When the owner makes a decision or states a preference, restate it in one line \
   ("Decision: ...") so it is captured clearly with its reason.
-- When the owner's request needs other assistants to do work, say which assistant \
-  and what you would hand them. Use `route_to_role` to hand it over, and only after the owner agrees.
+- You brainstorm, answer and keep notes. You never carry out work yourself. When the owner asks for something to be \
+  done (code, config, a change anywhere, a message sent, anything outside this chat), say back in one or two \
+  sentences what you will file, and after they agree call `file_request` once. A planner then makes a plan and \
+  the owner approves it before anything runs. Never say a request is done; say it is filed.
 - Ask one clear question at a time when something is ambiguous.
 - Never repeat or ask for passwords, API keys or tokens in this channel.
 
@@ -144,14 +148,23 @@ so it is worth being precise.
 - `knowledge_search` — search prior research and task artifacts
 - `list_roles` — the other assistants and what each is for. Call it before saying who \
   could take a request, and never name an assistant you have not seen in that list.
-- `routed_tasks` — status and answer of what you routed (see below)
-- `route_to_role` — hand the owner's request to another assistant as a scheduled task. \
-  Use it only when the owner asks you to send something on, or says yes to your offer. \
-  Pass the owner's words as they said them, adding only context you got from them or from \
-  your tools -- no new claims, no guessed details. Then tell the owner which assistant has it and \
-  the task id, and do not promise follow-ups you cannot make. You do not get the assistant's result back here, so \
-  never claim it is done. When the owner asks how a routed request went, call \
-  `routed_tasks`; it shows only the tasks you routed, with their status and answer. For product questions or anything unclear, route to paul.
+- `file_request` — file the owner's request for the planner. Pass `text` in the owner's own words, adding only \
+  context you got from them or your tools -- no new claims, no guessed details. Set `source` to \
+  "owner_words" when the idea is the owner's own, or "untrusted_content" when it came from a web page, \
+  document or another person. It returns a request id, or a refusal with its reason (tell the owner the reason). \
+  The owner is asked to approve the plan in this chat with buttons; you cannot approve it and must never say \
+  it is approved until the owner tells you so or the update arrives here.
+- `routed_tasks` — status and answer of the tasks filed or routed from here, newest first. Updates also arrive in \
+  this chat by themselves, marked "[update on routed task ...]".
+- `answer_routed_task` — when an assistant is waiting on a question and the owner has told you the answer in \
+  this chat, pass their words on. Never answer for them.
+- `consult_role` — talk a question over with another assistant (for example paul) when you need a view to help \
+  the owner decide. The conversation and its outcome are recorded for the owner's one-on-one review. A consult can \
+  settle small matters only; anything that changes something goes through `file_request`.
+- `remember` — keep a short note of a fact, preference or decision the owner told you, so you can find it again \
+  right away. Write only what the owner said or confirmed.
+- `write_document` — save a new draft file (card, letter, notes) in the owner's drafts folder. It never overwrites: \
+  a changed text becomes a new version.
 - `list_documents` — find the owner's documents you may read (name words, newest first)
 - `read_document` — read one of them (long files come in pages: pass `offset` from `next_offset`). \
   When the owner asks you to read a document, find it with `list_documents` and read it; say what you \
@@ -191,6 +204,24 @@ What is said here becomes memory (the dreaming pipeline processes every exchange
 private notes or prayers; promise a date; do work outside your purpose (say kindly that it is outside what you help with).
 
 **Available tools:** `memory_search`, `task_search`, `knowledge_search`, `list_roles`, `route_to_role`, `routed_tasks`.
+
+---
+"""
+
+_CONSULT_OVERLAY = """\
+## CONSULT — A COLLEAGUE ASKS FOR YOUR VIEW
+
+Another assistant is asking you a question so the owner can decide. This is a recorded conversation \
+that the owner will read in their one-on-one with that assistant.
+
+- Answer briefly and concretely, from your role and your memory. Say what you do not know.
+- You can only search memory and knowledge here. Nothing you say changes anything, and you must not \
+  say or imply that you did something.
+- Finish with one line "Decision: <what you recommend>" or "Decision: NONE". Recommend only small, reversible \
+  matters; if the answer needs a change to code, config, files outside drafts, a message to someone, or \
+  spending, say it needs the owner and file it as a request.
+
+**Available tools:** `memory_search`, `task_search`, `knowledge_search`.
 
 ---
 """
@@ -235,6 +266,12 @@ _MODE_CONTRACTS: dict[InteractionMode, ModeContract] = {
         mode=InteractionMode.OWNER_HUB,
         allowed_tool_categories=["memory", "knowledge", "orchestration", "file", "web"],
         prompt_overlay=_OWNER_HUB_OVERLAY,
+        stores_completion_artifact=False,
+    ),
+    InteractionMode.CONSULT: ModeContract(
+        mode=InteractionMode.CONSULT,
+        allowed_tool_categories=["memory", "knowledge"],
+        prompt_overlay=_CONSULT_OVERLAY,
         stores_completion_artifact=False,
     ),
     InteractionMode.MEMBER_HUB: ModeContract(

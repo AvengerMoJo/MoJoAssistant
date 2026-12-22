@@ -60,19 +60,19 @@ class FakeScheduler:
 def route(tmp_path, monkeypatch, args, scheduler=None, routable=None):
     import json
     monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
-    s = RoleChatSession("anna", session_id="t3", mode=InteractionMode.OWNER_HUB,
+    s = RoleChatSession("anna", session_id="t3", mode=InteractionMode.MEMBER_HUB,
                         scheduler=scheduler, routable_roles=routable)
     return json.loads(asyncio.run(s._execute_tool("route_to_role", args)))
 
 
-def test_route_creates_a_scheduler_task_from_the_owner_message(tmp_path, monkeypatch):
+def test_route_creates_a_scheduler_task_from_the_members_message(tmp_path, monkeypatch):
     sched = FakeScheduler()
     out = route(tmp_path, monkeypatch, {"role_id": "paul", "message": "Review the Q4 roadmap risks"}, sched)
     assert out["success"] and out["role_id"] == "paul"
     task = sched.tasks[0]
     assert task.id == out["task_id"] and task.config["role_id"] == "paul"
     assert "Review the Q4 roadmap risks" in task.config["goal"]
-    assert task.created_by == "user" and task.config["origin"]["channel"] == "owner_hub"
+    assert task.created_by == "user" and task.config["origin"]["channel"] == "member_hub"
     assert task.resources.max_iterations == 10 and task.resources.max_duration_seconds == 900
 
 
@@ -207,3 +207,17 @@ def test_answer_tool_is_owner_hub_only(tmp_path, monkeypatch):
     sched = WaitingScheduler({"mine": _T("anna")})
     refused = answer(tmp_path, monkeypatch, {"task_id": "mine", "answer": "yes"}, sched, mode=InteractionMode.MEMBER_HUB)
     assert not refused["success"] and sched.replies == []
+
+
+def test_the_owner_hub_cannot_create_tasks_it_files_requests(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
+    sched = FakeScheduler()
+    s = RoleChatSession("anna", session_id="t_own", mode=InteractionMode.OWNER_HUB, scheduler=sched)
+    out = json.loads(asyncio.run(s._execute_tool("route_to_role", {"role_id": "paul", "message": "do the thing now"})))
+    assert not out["success"] and "file_request" in out["error"] and sched.tasks == []
+    names = {t["function"]["name"] for t in s._get_chat_tools(["memory", "orchestration", "file", "web", "knowledge"])}
+    assert "route_to_role" not in names and {"file_request", "consult_role", "remember", "write_document"} <= names
+    member = RoleChatSession("anna", session_id="t_mem", mode=InteractionMode.MEMBER_HUB)
+    mnames = {t["function"]["name"] for t in member._get_chat_tools(["memory", "orchestration", "knowledge"])}
+    assert "route_to_role" in mnames and not mnames & {"file_request", "consult_role", "answer_routed_task"}

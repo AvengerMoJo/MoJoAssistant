@@ -162,6 +162,7 @@ class SecurityGate:
         self._policy = safety_policy or SafetyPolicy()
         self._default_budget = default_budget
         self._tasks: Dict[str, _TaskState] = {}
+        self._ceilings: Dict[str, str] = {}  # task id -> approved level (L0-L3); see app.scheduler.intake
 
     # ------------------------------------------------------------------
     # Task lifecycle
@@ -176,6 +177,14 @@ class SecurityGate:
         self._tasks[task_id] = _TaskState(
             budget=budget if budget is not None else self._default_budget
         )
+
+    def set_ceiling(self, task_id: str, level: str) -> None:
+        """Bind an approved permission level to a task. It can be set again to the same level, never loosened here:
+        a task that already has a ceiling keeps the lower of the two."""
+        from app.scheduler.intake import level_rank
+        level_rank(level)  # unknown level -> ValueError, never a silent default
+        current = self._ceilings.get(task_id)
+        self._ceilings[task_id] = level if current is None or level_rank(level) < level_rank(current) else current
 
     def grant_override(self, task_id: str, additional: int = 40) -> None:
         """
@@ -234,6 +243,16 @@ class SecurityGate:
         """
         state = self._tasks.setdefault(task_id, _TaskState(budget=self._default_budget))
         state.calls += 1
+
+        # --- Rule source 0: the approved permission ceiling (owner-approved level; nothing above it runs) ---
+        ceiling = self._ceilings.get(task_id)
+        if ceiling:
+            from app.scheduler.intake import check_against_ceiling
+            over = check_against_ceiling(ceiling, tool_name, tool_def)
+            if over:
+                state.blocked += 1
+                return GateDecision(decision=Decision.HARD_STOP, reason=over, rule_source="ceiling",
+                                    metadata={"ceiling": ceiling})
 
         # --- Rule source 1: SafetyPolicy (immutable rules) ---
         policy_result = self._policy.check_tool_execution(tool_name, tool_def, args)

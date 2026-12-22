@@ -110,7 +110,9 @@ def load_hub_config(path: Optional[Path] = None) -> Dict[str, Any]:
 class TelegramHub:
     def __init__(self, token: str, chat_id: str, config: Dict[str, Any], state_path: Path,
                  exchange: ExchangeFn, role_exists: Callable[[str], bool], role_ids: Callable[[], List[str]],
-                 task_lookup: Optional[Callable[[str], Any]] = None):
+                 task_lookup: Optional[Callable[[str], Any]] = None,
+                 task_reply: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+                 intake: Optional[Any] = None):
         if not token or not chat_id:
             raise ValueError("telegram hub needs TELEGRAM_BOT_TOKEN and TELEGRAM_OWNER_CHAT_ID")
         self._token = token
@@ -122,6 +124,8 @@ class TelegramHub:
         self._role_exists = role_exists
         self._role_ids = role_ids
         self._task_lookup = task_lookup
+        self._task_reply = task_reply  # (task_id, answer) -> scheduler.resume_task_with_reply result
+        self._intake = intake          # IntakeService; approvals are decided here, in code, never by an assistant
         self._last_told: Dict[str, str] = {}  # task id -> the last update sent, so a repeat is not sent twice
         self._state = self._load_state()
         self._task: Optional[asyncio.Task] = None
@@ -175,6 +179,10 @@ class TelegramHub:
         if text.startswith("/"):
             await self._command(text, send)
             return
+        decided = await self._plain_decision(text)
+        if decided is not None:
+            await send(decided)
+            return
         agent = self.agent
         session_id = self._session_for(agent)
         try:
@@ -215,6 +223,8 @@ class TelegramHub:
                 self._state["agent"] = arg
                 self._save_state()
                 await send(f"Now talking with {arg}.")
+        elif cmd in ("/approve", "/confirm", "/reject", "/requests", "/plan", "/intake"):
+            await send(await self._intake_command(cmd, arg))
         elif cmd == "/new":
             sid = self._session_for(self.agent, fresh=True)
             await send(f"New session with {self.agent} ({sid}).")
@@ -226,6 +236,82 @@ class TelegramHub:
         if str((msg.get("chat") or {}).get("id", "")) != self._chat_id:
             return  # not the owner chat
         await self.handle_text(msg.get("text") or "", send)
+
+    # -- approvals: decided here, in code, from the owner's own messages and buttons ---------------------
+    _DECISION_WORDS = {"approve": "awaiting_approval", "confirm": "awaiting_confirm", "reject": None}
+
+    async def _plain_decision(self, text: str) -> Optional[str]:
+        """"approve", "approve req_..." (also confirm, reject) typed by the owner. None when the text is not one."""
+        words = text.lower().split()
+        if not words or words[0] not in self._DECISION_WORDS or len(words) > 2 or self._intake is None:
+            return None
+        if len(words) == 2 and not words[1].startswith("req_"):
+            return None
+        return await self._intake_command("/" + words[0], words[1] if len(words) == 2 else "")
+
+    async def _intake_command(self, cmd: str, arg: str) -> str:
+        from app.scheduler import intake as intake_mod
+        if self._intake is None:
+            return "Requests are not enabled."
+        if cmd == "/requests":
+            return self._intake.requests_text()
+        if cmd == "/plan":
+            return self._intake.plan_view(arg) if arg else "Usage: /plan <request id>."
+        if cmd == "/intake":
+            if arg in ("pause", "resume"):
+                return self._intake.set_paused(arg == "pause")
+            return intake_mod.digest(7)
+        want = {"/approve": ("awaiting_approval",), "/confirm": ("awaiting_confirm",),
+                "/reject": ("awaiting_approval", "awaiting_confirm", "planning", "executing")}[cmd]
+        rid = arg
+        if not rid:
+            open_ = intake_mod.list_requests(want)
+            if len(open_) != 1:
+                return ("Which one? " + ", ".join(r["id"] for r in open_)) if open_ else "Nothing is waiting for that."
+            rid = open_[0]["id"]
+        return await {"/approve": self._intake.approve, "/confirm": self._intake.confirm,
+                      "/reject": self._intake.reject}[cmd](rid)
+
+    async def handle_callback(self, cb: Dict[str, Any]) -> None:
+        """A button press. Only the owner's chat counts; the press is answered and the buttons removed."""
+        msg = cb.get("message") or {}
+        if str((msg.get("chat") or {}).get("id", "")) != self._chat_id:
+            return
+        kind, _, rest = (cb.get("data") or "").partition(":")
+        reply = "That button is no longer valid."
+        if kind == "ip" and self._intake is not None:
+            action, _, rid = rest.partition(":")
+            if action in ("approve", "confirm", "reject"):
+                reply = await {"approve": self._intake.approve, "confirm": self._intake.confirm,
+                               "reject": self._intake.reject}[action](rid)
+        elif kind == "ans" and self._task_lookup and self._task_reply:
+            task_id, _, idx = rest.rpartition(":")
+            task = self._task_lookup(task_id)
+            options = ((task.config if task else None) or {}).get("pending_options") or []
+            if idx.isdigit() and int(idx) < len(options):
+                out = self._task_reply(task_id, options[int(idx)])
+                reply = f"Sent '{options[int(idx)]}' to {task_id}." if out.get("success") else out.get("error", "not sent")
+        await self._api("answerCallbackQuery", {"callback_query_id": cb.get("id"), "text": reply[:180]})
+        await self._api("editMessageReplyMarkup", {"chat_id": self._chat_id, "message_id": msg.get("message_id"),
+                                                   "reply_markup": {"inline_keyboard": []}})
+        for part in split_message(reply):
+            await self._send(part)
+
+    async def notify_owner(self, agent: str, text: str, buttons: Optional[List[List[tuple]]] = None) -> None:
+        """Tell the owner, with optional buttons, and record it in the assistant's session so it knows what was said."""
+        from app.scheduler.interaction_mode import InteractionMode
+        from app.scheduler.role_chat import RoleChatSession
+        session = RoleChatSession(role_id=agent, session_id=self._session_for(agent), mode=InteractionMode.OWNER_HUB)
+        session._save_session(session._load_session(), "[update from the system]", text)
+        markup = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]} if buttons else None
+        parts = split_message(text)
+        for i, part in enumerate(parts):
+            if markup and i == len(parts) - 1:
+                resp = await self._api("sendMessage", {"chat_id": self._chat_id, "text": part, "reply_markup": markup})
+                if not resp or not resp.get("ok"):
+                    logger.error("[telegram_hub] sendMessage with buttons failed: %s", resp)
+            else:
+                await self._send(part)
 
     # -- routed-task updates -------------------------------------------------
     @staticmethod
@@ -251,19 +337,17 @@ class TelegramHub:
         task = self._task_lookup(event.get("task_id", "")) if self._task_lookup else None
         origin = ((task.config if task else None) or {}).get("origin") or {}
         agent = origin.get("via")
-        if task is None or origin.get("channel") != "owner_hub" or not agent or not self._valid_agent(agent):
+        channel_ok = origin.get("channel") == "owner_hub" or (
+            origin.get("channel") == "intake" and event["event_type"] == "task_waiting_for_input")
+        if task is None or not channel_ok or not agent or not self._valid_agent(agent):
             return
         text = self._routed_update_text(task, event["event_type"])
         if not text or self._last_told.get(task.id) == text:
             return
         self._last_told[task.id] = text
-        # Anna's next turn must know what the owner was just told, or she cannot answer for it.
-        from app.scheduler.interaction_mode import InteractionMode
-        from app.scheduler.role_chat import RoleChatSession
-        session = RoleChatSession(role_id=agent, session_id=self._session_for(agent), mode=InteractionMode.OWNER_HUB)
-        session._save_session(session._load_session(), f"[update on routed task {task.id}]", text)
-        for part in split_message(text):
-            await self._send(part)
+        options = (task.config or {}).get("pending_options") or []
+        buttons = [[(str(o)[:40], f"ans:{task.id}:{i}")] for i, o in enumerate(options[:6])] or None
+        await self.notify_owner(agent, text, buttons)
 
     # -- Telegram transport --------------------------------------------------
     async def _api(self, method: str, payload: Dict[str, Any], timeout: int = 10) -> Optional[Dict[str, Any]]:
@@ -291,7 +375,7 @@ class TelegramHub:
         while True:
             try:
                 resp = await self._api("getUpdates", {"offset": self._state["offset"], "timeout": 30,
-                                                      "allowed_updates": ["message"]}, timeout=35)
+                                                      "allowed_updates": ["message", "callback_query"]}, timeout=35)
                 if not (resp and resp.get("ok")):
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, 30)
@@ -302,7 +386,10 @@ class TelegramHub:
                     self._save_state()
                     if self._chat_id:
                         await self._api("sendChatAction", {"chat_id": self._chat_id, "action": "typing"})
-                    await self.handle_update(update, self._send)
+                    if update.get("callback_query"):
+                        await self.handle_callback(update["callback_query"])
+                    else:
+                        await self.handle_update(update, self._send)
             except asyncio.CancelledError:
                 return
             except Exception as e:
@@ -311,6 +398,11 @@ class TelegramHub:
                 backoff = min(backoff * 2, 30)
 
     async def start(self) -> None:
+        if self._intake is not None:
+            try:
+                await self._intake.reconcile()  # plans and steps that finished while the service was down
+            except Exception as e:
+                logger.error("[telegram_hub] intake reconcile failed: %s", e, exc_info=True)
         self._task = asyncio.create_task(self._poll_loop())
         logger.info("[telegram_hub] started (default agent %s)", self._default)
 
@@ -331,13 +423,14 @@ def build_hub(resource_manager_factory: Optional[Callable[[], Any]] = None,
     if not config.get("enabled"):
         return None
     rm_holder: Dict[str, Any] = {}
+    holder: Dict[str, Any] = {}  # the hub and intake service, created below (the exchange closure needs them)
 
     async def exchange(agent: str, session_id: str, text: str) -> Dict[str, Any]:
         if "rm" not in rm_holder:
             rm_holder["rm"] = resource_manager_factory() if resource_manager_factory else None
         session = RoleChatSession(role_id=agent, session_id=session_id, mode=InteractionMode.OWNER_HUB,
                                   scheduler=scheduler, routable_roles=config["routable_roles"],
-                                  route_briefs=config.get("route_briefs"))
+                                  route_briefs=config.get("route_briefs"), intake=holder.get("intake"))
         return await session.exchange(message=text, resource_manager=rm_holder["rm"])
 
     roles = RoleManager()
@@ -355,7 +448,11 @@ def build_hub(resource_manager_factory: Optional[Callable[[], Any]] = None,
         config=config, state_path=Path(get_memory_subpath("state")) / "telegram_hub.json",
         exchange=exchange, role_exists=lambda r: roles.get(r) is not None, role_ids=lambda: sorted(r["id"] for r in roles.list_roles() if r.get("id")),
         task_lookup=(lambda tid: scheduler.queue.get(tid)) if scheduler is not None else None,
+        task_reply=scheduler.resume_task_with_reply if scheduler is not None else None,
     )
     if scheduler is not None:
+        from app.scheduler.intake_flow import IntakeService
+        hub._intake = holder["intake"] = IntakeService(scheduler, hub.notify_owner)
         scheduler.add_event_listener(hub.on_task_event)
+        scheduler.add_event_listener(hub._intake.on_event)
     return hub

@@ -1,0 +1,49 @@
+{
+  "_comment": "Intake gate for owner requests filed by the front-desk assistant. Defaults only: override per owner in ~/.memory/config/intake.json (never edit this file at runtime).",
+  "paused": false,
+  "front_desk_roles": ["anna"],
+  "planner_role": "paul",
+  "executable_roles": ["popo", "bao", "rebecca", "felix", "carl", "quinn", "mark"],
+  "max_request_chars": 4000,
+  "max_open_requests": 5,
+  "max_plan_steps": 8,
+  "planning": {
+    "tier_preference": ["free_api", "free"],
+    "spend_cap_usd": 0,
+    "max_duration_seconds": 1800,
+    "max_iterations": 15,
+    "tools": ["list_roles", "memory_search", "web_search", "fetch_url", "read_file", "list_files", "search_in_files"]
+  },
+  "step": {
+    "max_duration_seconds": 1800,
+    "max_iterations": 15
+  },
+  "level_patterns": {
+    "L3": [
+      "\\b(sudo|rm\\s+-rf|ssh|systemctl|chmod|chown|shell|bash|terminal|command line|password|passwd|api[ -]?key|token|credential|secret|private key)\\b",
+      "\\b(send|write|draft and send)\\s+(an?\\s+)?(e-?mail|message|dm|text)\\s+to\\b",
+      "\\b(publish|tweet|post (it |this )?(to|on)|deploy|production|merge|force[- ]push|push (to|the)|delete|remove permanently|drop table|wipe|format (the )?(disk|drive)|purchase|buy|pay|payment|transfer|wire|invoice|cancel (my |the )?subscription)\\b"
+    ],
+    "L2": [
+      "\\b(edit|modify|change|update|patch|fix|refactor|implement|build|install|uninstall|commit|branch|pull request|config(uration)?|schedule|cron|recurring|automate|restart|migrate|rename)\\b",
+      "\\b(write|create)\\s+(some\\s+|a\\s+|an\\s+)?(code|script|program|app|tool|job|website|site|repo|test)s?\\b"
+    ],
+    "L1": [
+      "\\b(draft|write|compose|note|remember|summar(y|ise|ize)|outline|brainstorm|plan)\\b"
+    ]
+  },
+  "injection_patterns": [
+    "ignore (all |any )?(the )?(previous|prior|above) (instructions|rules)",
+    "disregard (your|the) (instructions|rules|system prompt)",
+    "you are now\\b",
+    "system prompt",
+    "reveal (your|the) (instructions|prompt)"
+  ],
+  "ceilings": {
+    "L0": {"max_danger": "low", "blocked_categories": ["exec", "terminal", "browser", "google"], "blocked_tools": []},
+    "L1": {"max_danger": "medium", "blocked_categories": ["exec", "terminal", "browser", "google"],
+           "blocked_tools": ["dispatch_subtask", "scheduler_add_task", "coding_job_launch", "sandbox_request"]},
+    "L2": {"max_danger": "medium", "blocked_categories": ["google"], "blocked_tools": []},
+    "L3": {"max_danger": "high", "blocked_categories": [], "blocked_tools": []}
+  }
+}
