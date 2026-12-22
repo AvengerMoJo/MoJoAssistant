@@ -191,10 +191,20 @@ class Screening:
         return {"accepted": self.accepted, "level": self.level, "tainted": self.tainted, "reasons": self.reasons}
 
 
+_NEGATION = re.compile(r"\b(?:do not|don'?t|must not|never|cannot|can'?t|nothing|no|not|without|avoid)\b[^.;,\n:]*", re.IGNORECASE)
+
+
+def _without_negations(text: str) -> str:
+    """Drop the clauses that only say what NOT to do ("no shell commands", "do not fix them"), so a step is not rated
+    by the things it promises to avoid. A clause after a comma or semicolon stays and still counts. A misjudgement
+    here only affects how soon the owner is asked: execution is bounded by the permission ceiling of the rated level."""
+    return _NEGATION.sub(" ", text)
+
+
 def estimate_level(text: str, cfg: Optional[Dict[str, Any]] = None) -> tuple:
     """Highest level whose pattern matches (conservative); L1 when none does. Returns (level, matched words)."""
     cfg = cfg or load_config()
-    low = (text or "").lower()
+    low = _without_negations(text or "").lower()
     for lv in ("L3", "L2", "L1"):
         hits = []
         for pat in cfg["level_patterns"].get(lv, []):

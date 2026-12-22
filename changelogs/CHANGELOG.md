@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > have been replaced by unified `agent_*` tools (`agent_start`, `agent_stop`, `agent_status`,
 > `agent_list`, `agent_restart`, `agent_destroy`, `agent_action`, `agent_list_types`).
 
+## [Unreleased]
+
+### Added
+- **Assistant intake** (`app/scheduler/intake.py`, `intake_flow.py`, `config/intake.json`, guide
+  `docs/guides/ASSISTANT_INTAKE.md`) -- the owner hub assistant files *requests*; it can no longer create tasks.
+  A code gate screens each request (secrets, injection phrasing, rate, risk level L0-L3, untrusted-source flag),
+  the planner plans on subscription/free tiers and submits the plan with `submit_plan`, the owner approves in Telegram
+  (text or buttons; L2 once, L3 with a second explicit yes) and each step runs under an immutable permission ceiling
+  that dispatched subtasks inherit. Every decision is appended to `~/.memory/intake/ledger.jsonl`; `/intake`
+  shows a digest and `/intake pause` is the kill switch.
+- **Recorded consults** -- `consult_role`: an assistant asks another for a view (read-only, `InteractionMode.CONSULT`);
+  the transcript and decision are saved and shown once in the owner one-on-one.
+- **Bounded chat writes** -- `remember` (own notes, searchable at once) and `write_document` (new versioned draft files only).
+- Telegram hub: `answer_routed_task`, routed-task questions/results pushed to the chat, inline buttons,
+  `/approve /confirm /reject /requests /plan /intake`.
+
+### Changed
+- Role knowledge search ranks by matched words (about 60 percent of the query must match, not all) and understands Chinese
+  terms; it reads the `content` unit schema as well as `core_meaning`.
+- A role that can `dispatch_subtask` is no longer blocked on a shell it will not use.
+- The memory-search tool reports a failed search instead of "memory is empty"; embeddings fail loudly instead of storing random vectors.
+
+### Fixed
+- Member Telegram bots could not start after the hub gained owner-only attributes (class-level defaults).
+
 ## [1.6.1] - 2026-11-14
 
 ### Added

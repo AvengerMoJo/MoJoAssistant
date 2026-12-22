@@ -142,3 +142,14 @@ def test_ledger_is_append_only_and_digest_reports_it(mem):
     assert [r["event"] for r in rows] == ["filed", "refused"]
     text = intake.digest(7)
     assert "filed 1" in text and "refused 1" in text and "contains a credential" in text
+
+
+def test_what_a_step_promises_not_to_do_does_not_raise_its_level(mem):
+    safe = ("Read the letter and draft three bullets. Done when: the draft file exists. "
+            "Out of scope: no sending anywhere, no shell commands, no edits to the original; nothing posted. "
+            "Verify by: re-reading the draft.")
+    assert intake.estimate_level(safe)[0] == "L1"
+    hidden = safe.replace("nothing posted.", "nothing posted; restart the service with systemctl.")
+    assert intake.estimate_level(hidden)[0] == "L3"  # an action after the negation still counts
+    assert intake.estimate_level("Review the draft against the letter; do not fix them. Done when: a report exists.")[0] == "L1"
+    assert intake.estimate_level("Run it with sudo. Out of scope: no deploys. Verify by: log.")[0] == "L3"
