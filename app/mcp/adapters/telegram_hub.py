@@ -108,6 +108,11 @@ def load_hub_config(path: Optional[Path] = None) -> Dict[str, Any]:
 
 
 class TelegramHub:
+    # Defaults for subclasses that do not call __init__ (the member bots): no intake, no task updates.
+    _intake: Optional[Any] = None
+    _task_lookup: Optional[Callable[[str], Any]] = None
+    _task_reply: Optional[Callable[[str, str], Dict[str, Any]]] = None
+
     def __init__(self, token: str, chat_id: str, config: Dict[str, Any], state_path: Path,
                  exchange: ExchangeFn, role_exists: Callable[[str], bool], role_ids: Callable[[], List[str]],
                  task_lookup: Optional[Callable[[str], Any]] = None,

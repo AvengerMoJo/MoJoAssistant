@@ -225,3 +225,27 @@ def test_option_buttons_answer_a_waiting_task_with_the_chosen_text(mem):
     hub._task_reply = lambda tid, ans: sent.append((tid, ans)) or {"success": True}
     run(hub.handle_callback({"id": "c", "data": "ans:t9:1", "message": {"chat": {"id": 42}, "message_id": 1}}))
     assert sent == [("t9", "Cancel task")]
+
+
+def test_a_member_bot_starts_and_can_never_approve_anything(mem):
+    """TelegramMemberBot extends the hub without calling its constructor: it must not need the owner-only parts."""
+    from app.mcp.adapters.telegram_member_bot import TelegramMemberBot
+
+    async def ex(agent, sid, text):
+        return {"response": "hi"}
+    bot = TelegramMemberBot("tok", "pair", "cecilia", mem / "m.json", ex, lambda r: True)
+
+    async def idle(): await asyncio.sleep(0)
+    bot._poll_loop = idle
+
+    async def go():
+        await bot.start()
+        out = []
+
+        async def send(t): out.append(t)
+        for text in ("/approve req_1", "approve req_1", "/intake pause"):
+            await bot.handle_text(text, send)
+        return out
+    out = run(go())
+    assert "/new" in out[0] and "/new" in out[2]  # the member bot's own refusal of unknown commands
+    assert out[1] == "hi" and bot._intake is None  # plain "approve ..." is only a chat message for the assistant
