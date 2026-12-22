@@ -30,6 +30,11 @@ class FakeScheduler:
 
 
 def finish(sched, task, status="completed", answer="", error=None):
+    if isinstance(answer, dict):  # the planner called submit_plan: the validated plan is attached to the request
+        req = intake.load_request(task.config["origin"]["request_id"])
+        req["plan_candidate"] = intake.validate_plan(answer, intake.load_config(), lambda r: True)
+        intake.save_request(req)
+        answer = ""
     task.status = SimpleNamespace(value=status)
     task.last_error = error
     task.result = {"metrics": {"final_answer": answer}}
@@ -37,7 +42,7 @@ def finish(sched, task, status="completed", answer="", error=None):
 
 
 def plan_answer(*steps):
-    return "Plan below.\n```plan\n" + json.dumps({"summary": "Do the work", "steps": list(steps)}) + "\n```"
+    return {"summary": "Do the work", "steps": list(steps)}
 
 
 def st(sid="s1", role="felix", what="Draft the card", level="L1", deps=()):
@@ -156,7 +161,7 @@ def test_an_invalid_plan_is_reported_not_repaired(svc):
     service, sched, sent = svc
     rid = file(service)["request_id"]
     run(service.on_event(finish(sched, sched.added[0], answer="I think you should just do it yourself.")))
-    assert intake.load_request(rid)["status"] == "failed" and "no ```plan" in sent[-1][1] and len(sched.added) == 1
+    assert intake.load_request(rid)["status"] == "failed" and "without submitting a plan" in sent[-1][1] and len(sched.added) == 1
 
 
 def test_a_plan_changed_after_it_was_shown_is_not_run(svc):

@@ -249,3 +249,33 @@ def test_a_member_bot_starts_and_can_never_approve_anything(mem):
     out = run(go())
     assert "/new" in out[0] and "/new" in out[2]  # the member bot's own refusal of unknown commands
     assert out[1] == "hi" and bot._intake is None  # plain "approve ..." is only a chat message for the assistant
+
+
+def test_submit_plan_validates_at_once_and_only_inside_a_planning_task(mem):
+    from app.scheduler.capability_registry import CapabilityRegistry
+    from app.scheduler.exec_context import cv_task_id
+    from app.scheduler.intake_flow import IntakeService
+
+    good = ("Draft the card. Done when: a draft exists. Out of scope: sending it. Verify by: re-reading it.")
+
+    class Sched:
+        def __init__(self): self.tasks = {}
+        def get_task(self, tid): return self.tasks.get(tid)
+        def add_task(self, t): self.tasks[t.id] = t; return True
+    sched = Sched()
+
+    async def nop(*a, **k): pass
+    with patch("app.scheduler.intake_flow.RoleManager") as rm:
+        rm.return_value.get.side_effect = lambda r: {"id": r, "purpose": "x", "capabilities": []}
+        rid = IntakeService(sched, nop).file_request("Please draft the Christmas card for the family", "owner_words", "anna")["request_id"]
+    reg = CapabilityRegistry(); reg._scheduler = sched
+    with patch("app.roles.role_manager.RoleManager") as rm2:
+        rm2.return_value.get.side_effect = lambda r: {"id": r}
+        cv_task_id.set("not_a_task")
+        assert "only inside the planning task" in reg._submit_plan({"summary": "s", "steps": []})["error"]
+        cv_task_id.set(f"{rid}_plan")
+        bad = reg._submit_plan({"summary": "Draft it", "steps": [{"id": "s1", "role_id": "anna", "goal": good, "level": "L1"}]})
+        assert not bad["success"] and "cannot execute" in bad["error"] and "submit_plan again" in bad["error"]
+        assert "plan_candidate" not in intake.load_request(rid)
+        ok = reg._submit_plan({"summary": "Draft it", "steps": [{"id": "s1", "role_id": "felix", "goal": good, "level": "L1"}]})
+        assert ok["success"] and intake.load_request(rid)["plan_candidate"]["hash"] == ok["hash"]

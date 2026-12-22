@@ -40,14 +40,13 @@ def planning_goal(req: Dict[str, Any], cfg: Dict[str, Any], roster: List[Dict[st
         "'Out of scope:' and 'Verify by:'. Label each step with its risk level: L0 read-only, L1 drafts and notes, "
         "L2 code, config or scheduled jobs, L3 shell, credentials, spend, or anything outward-facing or irreversible. "
         "Do not under-label: the system re-checks your level and raises it if the text needs it.\n\n"
-        "End your final answer with exactly one fenced block, nothing after it:\n"
-        "```plan\n"
-        '{"summary": "one sentence the owner can read on a phone", "steps": [{"id": "s1", "role_id": "<assistant>", '
-        '"goal": "<full step goal with Done when / Out of scope / Verify by>", "level": "L1", "depends_on": []}]}\n'
-        "```\n\n"
-        "Scope: planning only. You cannot run commands, edit files or dispatch work, and you must not try.\n"
-        "Done when: your final answer ends with the plan block and every point of the request is covered by a step, "
-        "or you have said in one sentence why it cannot be planned.\n"
+        "Submit the plan by calling the submit_plan tool with a one-sentence summary and the steps (id, role_id, goal, "
+        "level, depends_on). It checks the plan at once: if it is rejected you get the reason, so fix the plan and "
+        "submit again. Do not describe the plan only in prose; a plan that was not submitted does not exist.\n\n"
+        "Scope: planning only. You can read and search, and you can submit the plan; you cannot run commands, edit "
+        "files, track items or dispatch work, and you must not try.\n"
+        "Done when: submit_plan has returned success and every point of the request is covered by a step, or you have "
+        "said in one sentence why it cannot be planned.\n"
         "Verify by: re-reading the request and checking that each point maps to a step and each step names an "
         "assistant from the list above."
     )
@@ -123,7 +122,7 @@ class IntakeService:
         answer = self._final_answer(task)
         if origin.get("phase") == "plan" and req["status"] == "planning":
             if status == "completed":
-                await self._plan_ready(req, answer)
+                await self._plan_ready(req)
             else:
                 await self._fail(req, "plan_failed", f"planning did not finish: {task.last_error or 'no reason recorded'}")
         elif origin.get("phase") == "step" and req["status"] == "executing":
@@ -155,12 +154,10 @@ class IntakeService:
                     await self._handle_task(self._sched.queue.get(tid))
 
     # ---------------------------------------------------------------- plan
-    async def _plan_ready(self, req: Dict[str, Any], answer: str) -> None:
-        cfg = intake.load_config()
-        try:
-            plan = intake.parse_plan(answer, cfg, lambda r: RoleManager().get(r) is not None)
-        except intake.PlanError as exc:
-            await self._fail(req, "plan_invalid", f"the plan could not be used: {exc}")
+    async def _plan_ready(self, req: Dict[str, Any]) -> None:
+        plan = req.get("plan_candidate")
+        if not plan:
+            await self._fail(req, "plan_invalid", "the planner finished without submitting a plan")
             return
         req.update(plan=plan, plan_level=plan["level"], plan_hash=plan["hash"])
         intake.ledger_append("plan_ready", req["id"], level=plan["level"], hash=plan["hash"], steps=len(plan["steps"]))

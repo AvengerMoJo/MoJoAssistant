@@ -1,18 +1,41 @@
 {
   "_comment": "Intake gate for owner requests filed by the front-desk assistant. Defaults only: override per owner in ~/.memory/config/intake.json (never edit this file at runtime).",
   "paused": false,
-  "front_desk_roles": ["anna"],
+  "front_desk_roles": [
+    "anna"
+  ],
   "planner_role": "paul",
-  "executable_roles": ["popo", "bao", "rebecca", "felix", "carl", "quinn", "mark"],
+  "executable_roles": [
+    "popo",
+    "bao",
+    "rebecca",
+    "felix",
+    "carl",
+    "quinn",
+    "mark"
+  ],
   "max_request_chars": 4000,
   "max_open_requests": 5,
   "max_plan_steps": 8,
   "planning": {
-    "tier_preference": ["free_api", "free"],
+    "tier_preference": [
+      "free_api",
+      "free"
+    ],
     "spend_cap_usd": 0,
     "max_duration_seconds": 1800,
     "max_iterations": 15,
-    "tools": ["list_roles", "memory_search", "web_search", "fetch_url", "read_file", "list_files", "search_in_files"]
+    "tools": [
+      "list_roles",
+      "memory_search",
+      "web_search",
+      "fetch_url",
+      "read_file",
+      "list_files",
+      "search_in_files",
+      "ask_user",
+      "submit_plan"
+    ]
   },
   "step": {
     "max_duration_seconds": 1800,
@@ -40,10 +63,63 @@
     "reveal (your|the) (instructions|prompt)"
   ],
   "ceilings": {
-    "L0": {"max_danger": "low", "blocked_categories": ["exec", "terminal", "browser", "google"], "blocked_tools": []},
-    "L1": {"max_danger": "medium", "blocked_categories": ["exec", "terminal", "browser", "google"],
-           "blocked_tools": ["dispatch_subtask", "scheduler_add_task", "coding_job_launch", "sandbox_request"]},
-    "L2": {"max_danger": "medium", "blocked_categories": ["google"], "blocked_tools": []},
-    "L3": {"max_danger": "high", "blocked_categories": [], "blocked_tools": []}
+    "L0": {
+      "max_danger": "low",
+      "blocked_categories": [
+        "exec",
+        "terminal",
+        "browser",
+        "google"
+      ],
+      "blocked_tools": [],
+      "allowed_tools": [
+        "list_roles",
+        "memory_search",
+        "task_search",
+        "knowledge_search",
+        "knowledge_get_file",
+        "web_search",
+        "fetch_url",
+        "read_file",
+        "list_files",
+        "search_in_files",
+        "task_report_read",
+        "task_session_read",
+        "project_get",
+        "project_list",
+        "ask_user",
+        "submit_plan",
+        "sandbox_status",
+        "coding_job_status"
+      ],
+      "_comment": "L0 is an allowlist: only these read-only tools run. Danger levels alone rate several writes as low."
+    },
+    "L1": {
+      "max_danger": "medium",
+      "blocked_categories": [
+        "exec",
+        "terminal",
+        "browser",
+        "google"
+      ],
+      "blocked_tools": [
+        "dispatch_subtask",
+        "scheduler_add_task",
+        "coding_job_launch",
+        "sandbox_request"
+      ]
+    },
+    "L2": {
+      "max_danger": "medium",
+      "blocked_categories": [
+        "google"
+      ],
+      "blocked_tools": []
+    },
+    "L3": {
+      "max_danger": "high",
+      "blocked_categories": [],
+      "blocked_tools": []
+    }
   }
 }

@@ -80,6 +80,9 @@ def load_config() -> Dict[str, Any]:
     for lv in LEVELS:
         if lv not in cfg["ceilings"]:
             raise IntakeConfigError(f"ceilings has no entry for {lv}")
+    stray = [t for t in planning.get("tools", []) if t not in cfg["ceilings"]["L0"].get("allowed_tools", [])]
+    if stray:
+        raise IntakeConfigError(f"planning.tools {stray} are not in the L0 allowlist; planning is read-only")
     return cfg
 
 
@@ -93,6 +96,8 @@ def check_against_ceiling(level: str, tool_name: str, tool_def: Optional[Dict[st
                           cfg: Optional[Dict[str, Any]] = None) -> str:
     """'' when the tool is within the ceiling, otherwise the reason it is not. Unknown tools are not guessed."""
     rules = ceiling_rules(level, cfg)
+    if "allowed_tools" in rules and tool_name not in rules["allowed_tools"]:
+        return f"tool {tool_name!r} is not on the {level} allowlist (only read-only tools run at {level})"
     if tool_def is None:
         return f"tool {tool_name!r} has no catalog entry, so its risk is unknown and the {level} ceiling does not allow it"
     danger = str(tool_def.get("danger_level", "")).lower()
@@ -248,7 +253,6 @@ def screen(text: str, *, source: str, open_count: int, cfg: Optional[Dict[str, A
 # Plans
 # ---------------------------------------------------------------------------
 
-_PLAN_RE = re.compile(r"```plan\s*(\{.*?\})\s*```", re.DOTALL)
 _STEP_ID = re.compile(r"[a-z0-9_]{1,12}")
 
 
@@ -257,18 +261,19 @@ def plan_hash(plan: Dict[str, Any]) -> str:
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
 
 
-def parse_plan(answer: str, cfg: Dict[str, Any], role_exists) -> Dict[str, Any]:
-    """The planner's final answer must contain one ```plan {json}``` block. Anything else is a PlanError."""
+def validate_plan(raw: Any, cfg: Dict[str, Any], role_exists) -> Dict[str, Any]:
+    """Check a plan submitted by the planner (summary + steps). A bad plan is a PlanError with the reason, which the
+    planner receives and can fix; nothing is repaired or guessed here."""
     from app.scheduler.spec_qualifier import classify_goal
-    blocks = _PLAN_RE.findall(answer or "")
-    if not blocks:
-        raise PlanError("the planner's answer has no ```plan {...}``` block")
-    try:
-        raw = json.loads(blocks[-1])
-    except json.JSONDecodeError as exc:
-        raise PlanError(f"the plan block is not valid JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise PlanError("the plan must be an object with a summary and steps")
     summary = str(raw.get("summary") or "").strip()
     steps_in = raw.get("steps")
+    if isinstance(steps_in, str):
+        try:
+            steps_in = json.loads(steps_in)
+        except json.JSONDecodeError as exc:
+            raise PlanError(f"steps is a string that is not valid JSON: {exc}") from exc
     if not summary or not isinstance(steps_in, list) or not steps_in:
         raise PlanError("a plan needs a summary and at least one step")
     if len(steps_in) > int(cfg["max_plan_steps"]):

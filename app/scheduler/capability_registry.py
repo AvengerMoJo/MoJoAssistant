@@ -562,6 +562,27 @@ class CapabilityRegistry:
                 }, "required": ["project_id"]},
             ),
             CapabilityDefinition(
+                name="submit_plan",
+                description=(
+                    "Submit the plan for the owner request you are planning (planning tasks only). Give a one-sentence "
+                    "summary and the steps; each step has id, role_id (an assistant that can execute it), goal (with "
+                    "'Done when:', 'Out of scope:' and 'Verify by:' lines), level (L0 read-only, L1 drafts and notes, "
+                    "L2 code/config/scheduled jobs, L3 shell/credentials/spend/outward-facing/irreversible) and "
+                    "depends_on (earlier step ids). The plan is checked immediately: if it is rejected you get the "
+                    "reason, fix it and submit again. Nothing runs until the owner approves."
+                ),
+                danger_level="low",
+                category="orchestration",
+                parameters={"type": "object", "properties": {
+                    "summary": {"type": "string", "description": "One sentence the owner can read on a phone"},
+                    "steps": {"type": "array", "description": "The steps, in order", "items": {"type": "object", "properties": {
+                        "id": {"type": "string"}, "role_id": {"type": "string"}, "goal": {"type": "string"},
+                        "level": {"type": "string", "enum": ["L0", "L1", "L2", "L3"]},
+                        "depends_on": {"type": "array", "items": {"type": "string"}}},
+                        "required": ["id", "role_id", "goal", "level"]}},
+                }, "required": ["summary", "steps"]},
+            ),
+            CapabilityDefinition(
                 name="dispatch_subtask",
                 description=(
                     "Dispatch a task to another agent role and WAIT for its result before continuing. "
@@ -986,6 +1007,8 @@ class CapabilityRegistry:
                     return await self._project_archive(args)
                 elif name == "dispatch_subtask":
                     return await self._dispatch_subtask(args)
+                elif name == "submit_plan":
+                    return self._submit_plan(args)
                 elif name == "reason_tree_audit":
                     return self._reason_tree_audit(args)
                 elif name == "add_conversation":
@@ -1258,6 +1281,29 @@ class CapabilityRegistry:
             return {"success": True, "task_id": task_id, "report": report}
         except Exception as e:
             return {"success": False, "error": f"Failed to read task report: {e}"}
+
+    def _submit_plan(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Planner tool: validate the plan now and attach it to the request. Only a planning task of an open request."""
+        from app.roles.role_manager import RoleManager as _RM
+        from app.scheduler import intake
+        task_id = _cv_task_id.get()
+        task = self._scheduler.get_task(task_id) if (self._scheduler and task_id) else None
+        origin = ((task.config if task else None) or {}).get("origin") or {}
+        if origin.get("channel") != "intake" or origin.get("phase") != "plan":
+            return {"success": False, "error": "submit_plan works only inside the planning task of an owner request"}
+        req = intake.load_request(origin.get("request_id", ""))
+        if req is None or req["status"] != "planning":
+            return {"success": False, "error": "this request is no longer being planned"}
+        try:
+            plan = intake.validate_plan({"summary": args.get("summary"), "steps": args.get("steps")},
+                                        intake.load_config(), lambda r: _RM().get(r) is not None)
+        except intake.PlanError as exc:
+            intake.ledger_append("plan_rejected", req["id"], reason=str(exc))
+            return {"success": False, "error": f"plan rejected: {exc}. Fix it and call submit_plan again."}
+        req["plan_candidate"] = plan
+        intake.save_request(req)
+        return {"success": True, "level": plan["level"], "steps": len(plan["steps"]), "hash": plan["hash"],
+                "next": "The plan is recorded. Finish with a one-sentence answer. Do not submit again unless rejected."}
 
     def _inherited_ceiling(self) -> Optional[str]:
         """The permission ceiling of the task now calling a tool that creates tasks; its children may not exceed it."""
