@@ -118,3 +118,17 @@ def test_ssh_and_tmux_commands_still_block_without_terminal():
     for goal in ("run ssh -p 22 alex@100.65.157.37 and check memory", "then tmux send-keys -t 0 ls"):
         assert checker.check(goal, ["file_read"], {"id": "paul"}).has_blockers is True, goal
     assert checker.check("ssh alex@host uptime", ["bash_exec"], {"id": "ahman"}).has_blockers is False
+
+
+def test_planner_that_can_dispatch_is_not_blocked_on_shell():
+    """Paul hands shell work to a role that has a shell; that subtask is checked on its own."""
+    checker = CapabilityGapChecker()
+    goal = "Kill the stuck job, git pull the repo and run the shell command that ships the fix."
+    assert checker.check(goal, ["memory_search"], {"id": "paul"}).has_blockers is True
+    assert checker.check(goal, ["memory_search", "dispatch_subtask"], {"id": "paul"}).has_blockers is False
+
+
+def test_dispatch_does_not_excuse_other_missing_capabilities():
+    checker = CapabilityGapChecker()
+    r = checker.check("open browser and click on the login button", ["dispatch_subtask"], {"id": "paul"})
+    assert r.has_blockers is True

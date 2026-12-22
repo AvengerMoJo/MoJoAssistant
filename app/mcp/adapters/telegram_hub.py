@@ -109,7 +109,8 @@ def load_hub_config(path: Optional[Path] = None) -> Dict[str, Any]:
 
 class TelegramHub:
     def __init__(self, token: str, chat_id: str, config: Dict[str, Any], state_path: Path,
-                 exchange: ExchangeFn, role_exists: Callable[[str], bool], role_ids: Callable[[], List[str]]):
+                 exchange: ExchangeFn, role_exists: Callable[[str], bool], role_ids: Callable[[], List[str]],
+                 task_lookup: Optional[Callable[[str], Any]] = None):
         if not token or not chat_id:
             raise ValueError("telegram hub needs TELEGRAM_BOT_TOKEN and TELEGRAM_OWNER_CHAT_ID")
         self._token = token
@@ -120,6 +121,8 @@ class TelegramHub:
         self._exchange = exchange
         self._role_exists = role_exists
         self._role_ids = role_ids
+        self._task_lookup = task_lookup
+        self._last_told: Dict[str, str] = {}  # task id -> the last update sent, so a repeat is not sent twice
         self._state = self._load_state()
         self._task: Optional[asyncio.Task] = None
         if not self._valid_agent(self._default):
@@ -224,6 +227,44 @@ class TelegramHub:
             return  # not the owner chat
         await self.handle_text(msg.get("text") or "", send)
 
+    # -- routed-task updates -------------------------------------------------
+    @staticmethod
+    def _routed_update_text(task: Any, event_type: str) -> str:
+        """Plain text for the owner about a task an assistant routed; '' when there is nothing to say yet."""
+        role = (task.config or {}).get("role_id", "an assistant")
+        status = getattr(task.status, "value", task.status)
+        if event_type == "task_waiting_for_input" and status == "waiting_for_input":
+            return (f"{role} is waiting for your answer on task {task.id}:\n{task.pending_question}\n\n"
+                    "Tell me your answer here and I will pass it on.")
+        if event_type == "task_completed" and status == "completed":
+            answer = (((task.result or {}).get("metrics") if isinstance(task.result, dict)
+                       else getattr(task.result, "metrics", None)) or {}).get("final_answer") or ""
+            return f"{role} finished task {task.id}.\n\n{answer.strip()[:2500] or '(no written answer)'}"
+        if event_type == "task_failed" and status == "failed":  # not while a retry is still pending
+            return f"{role} could not finish task {task.id}: {task.last_error or 'no reason recorded'}"
+        return ""
+
+    async def on_task_event(self, event: Dict[str, Any]) -> None:
+        """Scheduler listener: tell the owner, and the assistant that routed it, how a routed task went."""
+        if event.get("event_type") not in ("task_waiting_for_input", "task_completed", "task_failed"):
+            return
+        task = self._task_lookup(event.get("task_id", "")) if self._task_lookup else None
+        origin = ((task.config if task else None) or {}).get("origin") or {}
+        agent = origin.get("via")
+        if task is None or origin.get("channel") != "owner_hub" or not agent or not self._valid_agent(agent):
+            return
+        text = self._routed_update_text(task, event["event_type"])
+        if not text or self._last_told.get(task.id) == text:
+            return
+        self._last_told[task.id] = text
+        # Anna's next turn must know what the owner was just told, or she cannot answer for it.
+        from app.scheduler.interaction_mode import InteractionMode
+        from app.scheduler.role_chat import RoleChatSession
+        session = RoleChatSession(role_id=agent, session_id=self._session_for(agent), mode=InteractionMode.OWNER_HUB)
+        session._save_session(session._load_session(), f"[update on routed task {task.id}]", text)
+        for part in split_message(text):
+            await self._send(part)
+
     # -- Telegram transport --------------------------------------------------
     async def _api(self, method: str, payload: Dict[str, Any], timeout: int = 10) -> Optional[Dict[str, Any]]:
         req = urllib.request.Request(
@@ -309,8 +350,12 @@ def build_hub(resource_manager_factory: Optional[Callable[[], Any]] = None,
             raise ValueError(f"telegram hub: route_briefs names {target!r}, which is not in routable_roles")
         if not isinstance(brief, str) or not brief.strip():
             raise ValueError(f"telegram hub: route_briefs[{target!r}] must be non-empty text")
-    return TelegramHub(
+    hub = TelegramHub(
         token=os.getenv("TELEGRAM_BOT_TOKEN", ""), chat_id=os.getenv("TELEGRAM_OWNER_CHAT_ID", ""),
         config=config, state_path=Path(get_memory_subpath("state")) / "telegram_hub.json",
         exchange=exchange, role_exists=lambda r: roles.get(r) is not None, role_ids=lambda: sorted(r["id"] for r in roles.list_roles() if r.get("id")),
+        task_lookup=(lambda tid: scheduler.queue.get(tid)) if scheduler is not None else None,
     )
+    if scheduler is not None:
+        scheduler.add_event_listener(hub.on_task_event)
+    return hub

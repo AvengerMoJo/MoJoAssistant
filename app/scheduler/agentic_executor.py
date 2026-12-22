@@ -1153,7 +1153,10 @@ class AgenticExecutor:
             else:
                 # Phase 2: LLM classifier for structural signals not caught by phrases.
                 _exec_covered = self._gap_checker._infer_categories(enabled_tool_names)
-                if "terminal" not in _exec_covered and "exec" not in _exec_covered:
+                # A role that can dispatch_subtask hands shell work to a role that has one; that subtask is
+                # checked on its own, so the planner is not blocked for lacking a shell it will never use.
+                if ("terminal" not in _exec_covered and "exec" not in _exec_covered
+                        and not self._gap_checker.can_delegate(enabled_tool_names)):
                     try:
                         _llm_needs_exec, _llm_reason = await self._classify_needs_exec(
                             goal, tier_preference, config.get("pinned_resource") or role_preferred_resource_id)

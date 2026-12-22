@@ -160,3 +160,50 @@ def test_empty_final_answer_after_tool_budget_is_an_error_and_not_saved(tmp_path
     assert "produced no answer after" in result["error"], result
     assert "response" not in result
     assert not s._session_file.exists()
+
+
+class WaitingScheduler:
+    """Holds tasks by id like the real queue; records the owner's reply the way resume_task_with_reply does."""
+    def __init__(self, tasks):
+        self.tasks, self.replies = tasks, []
+        self.queue = self
+
+    def get(self, task_id):
+        return self.tasks.get(task_id)
+
+    def resume_task_with_reply(self, task_id, reply):
+        self.replies.append((task_id, reply))
+        return {"success": True, "task_id": task_id, "status": "pending"}
+
+
+class _T:
+    def __init__(self, via):
+        self.config = {"role_id": "paul", "origin": {"channel": "owner_hub", "via": via}}
+
+
+def answer(tmp_path, monkeypatch, args, sched, mode=InteractionMode.OWNER_HUB):
+    import json
+    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
+    s = RoleChatSession("anna", session_id="t_ans", mode=mode, scheduler=sched)
+    return json.loads(asyncio.run(s._execute_tool("answer_routed_task", args)))
+
+
+def test_owner_answer_resumes_only_a_task_this_role_routed(tmp_path, monkeypatch):
+    sched = WaitingScheduler({"mine": _T("anna"), "theirs": _T("rebecca")})
+    ok = answer(tmp_path, monkeypatch, {"task_id": "mine", "answer": "proceed without shell"}, sched)
+    assert ok["success"] and sched.replies == [("mine", "proceed without shell")]
+    bad = answer(tmp_path, monkeypatch, {"task_id": "theirs", "answer": "yes"}, sched)
+    assert not bad["success"] and "not a task you routed" in bad["error"]
+    assert not answer(tmp_path, monkeypatch, {"task_id": "nope", "answer": "yes"}, sched)["success"]
+    assert len(sched.replies) == 1
+
+
+def test_answer_tool_is_owner_hub_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
+    caps = ["memory", "orchestration", "knowledge"]
+    names = lambda m: {t["function"]["name"] for t in RoleChatSession("anna", session_id="t9", mode=m)._get_chat_tools(caps)}
+    assert "answer_routed_task" in names(InteractionMode.OWNER_HUB)
+    assert "answer_routed_task" not in names(InteractionMode.MEMBER_HUB)
+    sched = WaitingScheduler({"mine": _T("anna")})
+    refused = answer(tmp_path, monkeypatch, {"task_id": "mine", "answer": "yes"}, sched, mode=InteractionMode.MEMBER_HUB)
+    assert not refused["success"] and sched.replies == []

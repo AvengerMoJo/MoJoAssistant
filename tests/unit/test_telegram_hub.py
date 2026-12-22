@@ -131,3 +131,59 @@ def test_who_reports_the_model_that_answered(tmp_path):
     hub, _ = make_hub(tmp_path, exchange=ex)
     run(say(hub, "hi"))
     assert "ornith-1.5" in run(say(hub, "/who"))[0]
+
+
+# --- routed-task updates: the owner and the routing assistant both hear what happened ---------------
+
+class _Task:
+    def __init__(self, status, via="anna", channel="owner_hub", **kw):
+        from types import SimpleNamespace
+        self.id, self.status = "owner_route_paul_1", SimpleNamespace(value=status)
+        self.config = {"role_id": "paul", "origin": {"channel": channel, "via": via, "session_id": "s"}}
+        self.pending_question, self.last_error, self.result = kw.get("question"), kw.get("error"), kw.get("result")
+
+
+def routed_hub(tmp_path, monkeypatch, task):
+    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
+    hub, _ = make_hub(tmp_path)
+    hub._task_lookup = lambda tid: task if tid == task.id else None
+    sent = []
+
+    async def fake_send(t):
+        sent.append(t)
+    hub._send = fake_send
+    return hub, sent
+
+
+def test_a_routed_task_question_reaches_the_owner_and_the_assistants_session(tmp_path, monkeypatch):
+    import json
+    task = _Task("waiting_for_input", question="Proceed without shell?")
+    hub, sent = routed_hub(tmp_path, monkeypatch, task)
+    run(hub.on_task_event({"event_type": "task_waiting_for_input", "task_id": task.id}))
+    assert len(sent) == 1 and "Proceed without shell?" in sent[0] and "paul is waiting" in sent[0]
+    saved = json.loads(next((tmp_path / "roles" / "anna" / "chat_history").glob("hub_anna_*.json")).read_text())
+    assert "Proceed without shell?" in saved["exchanges"][-1]["assistant"]
+    run(hub.on_task_event({"event_type": "task_waiting_for_input", "task_id": task.id}))
+    assert len(sent) == 1  # the same update is not sent twice
+
+
+def test_a_finished_routed_task_sends_its_answer_and_a_pending_retry_stays_quiet(tmp_path, monkeypatch):
+    done = _Task("completed", result={"metrics": {"final_answer": "The plan: step 1, step 2."}})
+    hub, sent = routed_hub(tmp_path, monkeypatch, done)
+    run(hub.on_task_event({"event_type": "task_completed", "task_id": done.id}))
+    assert "The plan: step 1, step 2." in sent[0]
+    retry = _Task("pending", error="timed out")
+    hub2, sent2 = routed_hub(tmp_path, monkeypatch, retry)
+    run(hub2.on_task_event({"event_type": "task_failed", "task_id": retry.id}))
+    assert sent2 == []
+    failed = _Task("failed", error="Task timed out after 900s")
+    hub3, sent3 = routed_hub(tmp_path, monkeypatch, failed)
+    run(hub3.on_task_event({"event_type": "task_failed", "task_id": failed.id}))
+    assert "timed out after 900s" in sent3[0]
+
+
+def test_tasks_not_routed_from_the_owner_hub_are_ignored(tmp_path, monkeypatch):
+    for task in (_Task("completed", channel="member_hub"), _Task("completed", via="stranger")):
+        hub, sent = routed_hub(tmp_path, monkeypatch, task)
+        run(hub.on_task_event({"event_type": "task_completed", "task_id": task.id}))
+        assert sent == []

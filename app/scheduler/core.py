@@ -14,7 +14,7 @@ import sys
 import threading
 import traceback
 from datetime import datetime, timedelta
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from pathlib import Path
 
 from app.scheduler.queue import TaskQueue
@@ -68,6 +68,7 @@ class Scheduler:
         self._push_manager = push_manager
         self._event_log = event_log
         self._messenger_manager = messenger_manager
+        self._event_listeners: List[Any] = []  # async callables(event) added with add_event_listener
 
         # State
         self.running = False
@@ -478,6 +479,10 @@ class Scheduler:
             out["importance"] = task.importance
         return out
 
+    def add_event_listener(self, listener) -> None:
+        """Register an async callable that receives every broadcast event (e.g. the Telegram hub)."""
+        self._event_listeners.append(listener)
+
     async def _broadcast(self, event: dict):
         """Broadcast an event to SSE clients, the persistent event log, and messenger adapters.
 
@@ -504,6 +509,12 @@ class Scheduler:
                 await self._messenger_manager.dispatch(event)
             except Exception:
                 pass  # non-critical
+
+        for listener in list(self._event_listeners):
+            try:
+                await listener(event)
+            except Exception as exc:  # a listener must not break the scheduler, but its failure is logged
+                self._log(f"event listener {getattr(listener, '__qualname__', listener)} failed: {exc}", "warning")
 
     def _note_outcome(self, task: Task, outcome: str, error: Optional[str] = None, result: Optional[Any] = None) -> None:
         """Declare how this run ended; _execute_task turns it into a ledger record."""

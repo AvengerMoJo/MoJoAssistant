@@ -84,6 +84,9 @@ _BLOCKER_SIGNALS: Dict[str, List[str]] = {
     ],
 }
 
+# Capabilities a role that can dispatch_subtask does not need itself: the executing role is checked on its own subtask.
+DELEGABLE_CAPABILITIES = frozenset({"terminal", "exec"})
+
 # Command-shaped uses that do need a terminal: `ssh [-opts] user@host`, `tmux <subcommand>`.
 _BLOCKER_PATTERNS: Dict[str, List[re.Pattern[str]]] = {
     "terminal": [
@@ -189,10 +192,14 @@ class CapabilityGapChecker:
 
         goal_lower = goal.lower()
         resolved_categories = self._infer_categories(resolved_tool_names)
+        delegates = self.can_delegate(resolved_tool_names)
 
         # Check blocker signals
         for cap, phrases in _BLOCKER_SIGNALS.items():
             if cap in resolved_categories:
+                continue
+            if delegates and cap in DELEGABLE_CAPABILITIES:
+                # A planner hands shell work to the role that has a shell; that subtask gets this same check.
                 continue
             for phrase in phrases:
                 if phrase in goal_lower:
@@ -236,6 +243,11 @@ class CapabilityGapChecker:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def can_delegate(tool_names: List[str]) -> bool:
+        """True when the role can hand work to another role (dispatch_subtask)."""
+        return "dispatch_subtask" in tool_names
 
     def _infer_categories(self, tool_names: List[str]) -> Set[str]:
         """

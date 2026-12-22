@@ -52,7 +52,7 @@ _CHAT_TOOL_ACCESS: Dict[str, List[str]] = {
     "knowledge": ["knowledge_search"],
     # Roster and routing. Only modes whose contract allows "orchestration" (the owner hub) expose them;
     # the general dispatch tools stay out of chat.
-    "orchestration": ["list_roles", "route_to_role", "routed_tasks"],
+    "orchestration": ["list_roles", "route_to_role", "routed_tasks", "answer_routed_task"],
     # Owner hub only (interaction_mode). Read-only documents inside owner-allowed folders, and the web.
     "file": ["list_documents", "read_document", "ingest_document"],
     "web": ["web_search", "fetch_url"],
@@ -76,6 +76,26 @@ _TOOL_DEFS: Dict[str, Dict] = {
                     "limit": {"type": "integer", "description": "How many to list (default 5)"},
                 },
                 "required": [],
+            },
+        },
+    },
+    "answer_routed_task": {
+        "type": "function",
+        "function": {
+            "name": "answer_routed_task",
+            "description": (
+                "Give the owner's answer to a question an assistant asked on a task you routed (status "
+                "waiting_for_input in routed_tasks), so the task continues. Use it only with words the owner "
+                "actually said in this chat, never with a guess, and only after showing them the question. "
+                "Works only on tasks you routed."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "description": "A routed task that is waiting_for_input"},
+                    "answer": {"type": "string", "description": "The owner's answer, in their own words"},
+                },
+                "required": ["task_id", "answer"],
             },
         },
     },
@@ -800,6 +820,8 @@ class RoleChatSession:
         for category in capabilities:
             if category in contract.allowed_tool_categories:
                 names.extend(_CHAT_TOOL_ACCESS.get(category, []))
+        if self.mode != InteractionMode.OWNER_HUB:
+            names = [n for n in names if n != "answer_routed_task"]  # only the owner can answer for the owner
         return [_TOOL_DEFS[n] for n in names if n in _TOOL_DEFS]
 
     def _search_knowledge(self, query: str = "", limit: int = 5) -> List[Dict[str, Any]]:
@@ -925,6 +947,29 @@ class RoleChatSession:
                 "answer": answer[: 4000 if wanted else 600] or None,
             })
         return json.dumps({"success": True, "count": len(rows), "tasks": rows}, ensure_ascii=False)
+
+    def _answer_routed_task(self, args: Dict[str, Any]) -> str:
+        """Resume a task this role routed that is waiting on the owner, with the owner's answer."""
+        def fail(msg: str) -> str:
+            return json.dumps({"success": False, "error": msg}, ensure_ascii=False)
+
+        if self.mode != InteractionMode.OWNER_HUB:
+            return fail("only the owner's own channel can answer a routed task")
+        task_id = (args.get("task_id") or "").strip()
+        answer = (args.get("answer") or "").strip()
+        if not task_id or not answer:
+            return fail("task_id and answer are required")
+        if self._scheduler is None:
+            return fail("the scheduler is not available in this channel, so nothing was sent")
+        task = self._scheduler.queue.get(task_id)
+        origin = ((task.config if task else None) or {}).get("origin") or {}
+        if task is None or origin.get("via") != self.role_id:
+            return fail(f"{task_id!r} is not a task you routed")
+        result = self._scheduler.resume_task_with_reply(task_id, answer)
+        if not result.get("success"):
+            return fail(result.get("error", "the scheduler refused the answer"))
+        logger.info("[role_chat] %s relayed the owner's answer to routed task %s", self.role_id, task_id)
+        return json.dumps({"success": True, "task_id": task_id, "status": result.get("status")}, ensure_ascii=False)
 
     def _route_to_role(self, args: Dict[str, Any]) -> str:
         """Create a scheduler task for another role from the owner's message. Fails with a reason; no substitute role."""
@@ -1113,6 +1158,8 @@ class RoleChatSession:
             return self._route_to_role(args)
         if name == "routed_tasks":
             return self._routed_tasks(args)
+        if name == "answer_routed_task":
+            return self._answer_routed_task(args)
 
         # refer_to_role — cross-role referral
         if name == "refer_to_role":
