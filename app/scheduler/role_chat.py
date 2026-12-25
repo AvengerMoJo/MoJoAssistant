@@ -494,6 +494,23 @@ UNBACKED_CLAIM_NOTICE = (
 )
 
 
+_SAVE_CLAIM = re.compile(
+    r"\b(?:saved|stored|written\s+(?:it\s+)?(?:to|into|in)|(?:updated|updating)\s+(?:the\s+|your\s+)?(?:draft|file|document)|"
+    r"added\s+(?:it\s+)?to\s+(?:the\s+|your\s+)?(?:draft|file|document))\b",
+    re.IGNORECASE,
+)
+
+UNBACKED_SAVE_NOTICE = (
+    "\n\n[Nothing was saved: no file or note was written for this reply. The text above exists only in this chat. "
+    "Ask me to \"save it as a draft\" and I will write it.]"
+)
+
+
+def unbacked_save_claim(text: str, written: List[str]) -> bool:
+    """True when `text` claims something was saved or written but no write tool succeeded this turn."""
+    return bool(text) and not written and bool(_SAVE_CLAIM.search(text))
+
+
 def unbacked_dispatch_claim(text: str, targets: List[str], routed_task_ids: List[str]) -> bool:
     """True when `text` claims a hand-off to another assistant but no task was created this turn."""
     if routed_task_ids or not text:
@@ -583,6 +600,7 @@ class RoleChatSession:
         # Owner hub: per target role, the instructions that replace the default "handle within your own role"
         # scope (e.g. a project manager that triages and may dispatch to other assistants). Set in the hub config.
         self._route_briefs: Dict[str, str] = dict(route_briefs or {})
+        self._written_this_turn: List[str] = []  # names of files/notes written by write_document/remember this exchange
         self._routed_this_turn: List[str] = []  # task ids created by route_to_role during the current exchange
         self.session_id = (
             session_id
@@ -1115,14 +1133,18 @@ class RoleChatSession:
     def _remember(self, args: Dict[str, Any]) -> str:
         from app.scheduler import chat_writes, chat_documents as docs
         try:
-            return json.dumps({"success": True, **chat_writes.remember_note(self.role_id, args.get("note", ""), self.session_id)})
+            out = chat_writes.remember_note(self.role_id, args.get("note", ""), self.session_id)
+            self._written_this_turn.append("note")
+            return json.dumps({"success": True, **out})
         except docs.DocumentAccessError as e:
             return json.dumps({"success": False, "error": str(e)})
 
     def _write_document(self, args: Dict[str, Any]) -> str:
         from app.scheduler import chat_writes, chat_documents as docs
         try:
-            return json.dumps({"success": True, **chat_writes.write_draft(self.role_id, args.get("name", ""), args.get("text", ""))})
+            out = chat_writes.write_draft(self.role_id, args.get("name", ""), args.get("text", ""))
+            self._written_this_turn.append(str(out.get("name") or out.get("path") or "draft"))
+            return json.dumps({"success": True, **out})
         except docs.DocumentAccessError as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -1486,6 +1508,7 @@ class RoleChatSession:
             {role_id, session_id, response, context_used: {knowledge_units, history_turns, tool_calls}}
         """
         self._routed_this_turn = []
+        self._written_this_turn = []
         self._resource_manager = resource_manager  # consult_role needs it for the consulted assistant's call
         role = RoleManager().get(self.role_id)
         if role is None:
@@ -1617,6 +1640,9 @@ class RoleChatSession:
         if chat_tools and unbacked_dispatch_claim(response, other_roles, self._routed_this_turn):
             logger.warning("[role_chat] %s claimed a hand-off but created no task; reply marked", self.role_id)
             response += UNBACKED_CLAIM_NOTICE
+        if chat_tools and unbacked_save_claim(response, self._written_this_turn):
+            logger.warning("[role_chat] %s claimed a save but wrote nothing; reply marked", self.role_id)
+            response += UNBACKED_SAVE_NOTICE
         self._save_session(session, message, response)
 
         return {

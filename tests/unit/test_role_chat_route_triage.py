@@ -66,3 +66,12 @@ def test_exchange_marks_a_false_claim_and_saves_the_marked_text(tmp_path, monkey
         out = asyncio.run(chat.exchange("send it to Paul", resource_manager=object()))
     assert out["response"].endswith(UNBACKED_CLAIM_NOTICE)
     assert chat._load_session()["exchanges"][-1]["assistant"].endswith(UNBACKED_CLAIM_NOTICE)
+
+
+def test_a_claimed_save_without_a_write_is_caught():
+    from app.scheduler.role_chat import unbacked_save_claim
+    assert unbacked_save_claim("Updated the draft. Saved as **christmas_card_2026_draft**.", [])
+    assert unbacked_save_claim("I've written it into the file.", [])
+    assert not unbacked_save_claim("Saved as christmas_card_2026_draft_v3.", ["christmas_card_2026_draft_v3.md"])
+    assert not unbacked_save_claim("Noted: finances stay private.", [])   # remembering in chat is not a file claim
+    assert not unbacked_save_claim("", [])
