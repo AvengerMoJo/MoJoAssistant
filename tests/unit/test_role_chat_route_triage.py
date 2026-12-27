@@ -75,3 +75,13 @@ def test_a_claimed_save_without_a_write_is_caught():
     assert not unbacked_save_claim("Saved as christmas_card_2026_draft_v3.", ["christmas_card_2026_draft_v3.md"])
     assert not unbacked_save_claim("Noted: finances stay private.", [])   # remembering in chat is not a file claim
     assert not unbacked_save_claim("", [])
+
+
+def test_describing_stored_knowledge_is_not_a_save_claim():
+    from app.scheduler.role_chat import unbacked_save_claim
+    assert not unbacked_save_claim("That is from my own stored knowledge, not the letter.", [])
+    assert not unbacked_save_claim("Ask me to save it as a draft and I will.", [])
+    assert unbacked_save_claim("Got it. Saved and ready.", [])
+    assert unbacked_save_claim("I've saved it as christmas_card_2026_draft.", [])
+    assert unbacked_save_claim("Saved as christmas_card_2026_draft.", [])
+    assert unbacked_save_claim("Draft saved. Now updating the draft.", [])

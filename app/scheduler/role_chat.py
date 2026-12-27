@@ -495,8 +495,11 @@ UNBACKED_CLAIM_NOTICE = (
 
 
 _SAVE_CLAIM = re.compile(
-    r"\b(?:saved|stored|written\s+(?:it\s+)?(?:to|into|in)|(?:updated|updating)\s+(?:the\s+|your\s+)?(?:draft|file|document)|"
-    r"added\s+(?:it\s+)?to\s+(?:the\s+|your\s+)?(?:draft|file|document))\b",
+    r"\b(?:(?:i['’]?ve|i\s+have|i|it(?:['’]s|\s+is|\s+was)|draft|all|now)\s+(?:been\s+)?(?:saved|stored)\b|"
+    r"(?:saved|stored)\s+(?:as|to|in|into|it)\b|(?:^|[.!\n]\s*\**)saved\b|"
+    r"written\s+(?:it\s+)?(?:to|into|in)\b|"
+    r"(?:updated|updating)\s+(?:the\s+|your\s+)?(?:draft|file|document)\b|"
+    r"added\s+(?:it\s+)?to\s+(?:the\s+|your\s+)?(?:draft|file|document)\b)",
     re.IGNORECASE,
 )
 
