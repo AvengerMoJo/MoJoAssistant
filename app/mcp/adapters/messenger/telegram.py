@@ -24,7 +24,7 @@ import json
 import logging
 import os
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from app.mcp.adapters.messenger.base import MessengerAdapter
 from app.mcp.adapters.messenger.registry import register
@@ -49,8 +49,8 @@ class TelegramMessengerAdapter(MessengerAdapter):
         self._chat_id: str = (
             config.get("chat_id") or os.getenv("TELEGRAM_OWNER_CHAT_ID", "")
         ).strip()
-        # message_id → (task_id, choices) for active HITL questions
-        self._pending: Dict[int, Tuple[str, List[str]]] = {}
+        # message_id → (task_id, callback data → original choice)
+        self._pending: dict[int, tuple[str, dict[str, str]]] = {}
         self._poll_task: Optional[asyncio.Task] = None
         self._poll_offset: int = 0
 
@@ -135,24 +135,23 @@ class TelegramMessengerAdapter(MessengerAdapter):
             "parse_mode": "Markdown",
         }
 
-        if choices:
-            rows = []
-            for i in range(0, len(choices), _BUTTONS_PER_ROW):
-                row = [
-                    {
-                        "text": str(c),
-                        # callback_data is limited to 64 bytes; truncate choice if needed
-                        "callback_data": f"hitl:{task_id}:{str(c)}"[:64],
-                    }
-                    for c in choices[i : i + _BUTTONS_PER_ROW]
-                ]
-                rows.append(row)
+        # Telegram limits callback_data to 64 bytes. Keep labels on the message.
+        callbacks = {f"hitl:{i}": str(choice) for i, choice in enumerate(choices)}
+        if callbacks:
+            buttons = [
+                {"text": label, "callback_data": key}
+                for key, label in callbacks.items()
+            ]
+            rows = [
+                buttons[i : i + _BUTTONS_PER_ROW]
+                for i in range(0, len(buttons), _BUTTONS_PER_ROW)
+            ]
             payload["reply_markup"] = {"inline_keyboard": rows}
 
         resp = await self._api("sendMessage", payload)
         if resp and resp.get("ok"):
             msg_id = resp["result"]["message_id"]
-            self._pending[msg_id] = (task_id, choices)
+            self._pending[msg_id] = (task_id, callbacks)
             logger.info(
                 "[messenger/telegram] sent HITL for task %s (msg_id=%s)",
                 task_id, msg_id,
@@ -201,26 +200,30 @@ class TelegramMessengerAdapter(MessengerAdapter):
         cb = update.get("callback_query")
         if cb:
             data = cb.get("data", "")
-            if data.startswith("hitl:"):
-                parts = data.split(":", 2)
-                if len(parts) == 3:
-                    _, task_id, choice = parts
-                    # Acknowledge immediately so Telegram removes the spinner
-                    await self._api("answerCallbackQuery", {"callback_query_id": cb["id"]})
-                    # Remove the inline keyboard from the original message
-                    orig = cb.get("message", {})
-                    if orig:
-                        await self._api("editMessageReplyMarkup", {
-                            "chat_id": self._chat_id,
-                            "message_id": orig["message_id"],
-                            "reply_markup": {"inline_keyboard": []},
-                        })
-                    self._pending.pop(orig.get("message_id"), None)
-                    logger.info(
-                        "[messenger/telegram] task %s answered via button: '%s'",
-                        task_id, choice,
-                    )
-                    self.handle_response(task_id, choice)
+            if not data.startswith("hitl:"):
+                return
+            message = cb.get("message", {})
+            msg_id = message.get("message_id")
+            pending = self._pending.get(msg_id)
+            if (
+                str(message.get("chat", {}).get("id")) != self._chat_id
+                or not pending
+                or data not in pending[1]
+            ):
+                await self._api("answerCallbackQuery", {
+                    "callback_query_id": cb["id"],
+                    "text": "This choice is no longer available.",
+                })
+                return
+
+            task_id, callbacks = self._pending.pop(msg_id)
+            self.handle_response(task_id, callbacks[data])
+            await self._api("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            await self._api("editMessageReplyMarkup", {
+                "chat_id": self._chat_id,
+                "message_id": msg_id,
+                "reply_markup": {"inline_keyboard": []},
+            })
             return
 
         # Plain text reply from the owner chat
@@ -232,7 +235,7 @@ class TelegramMessengerAdapter(MessengerAdapter):
             return  # message not from owner chat
         if self._pending:
             # Route to the most recently pending HITL task
-            task_id, _ = list(self._pending.values())[-1]
+            task_id, _ = self._pending.popitem()[1]
             logger.info(
                 "[messenger/telegram] task %s answered via text: '%s'", task_id, text
             )
