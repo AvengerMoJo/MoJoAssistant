@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Telegram hub: `answer_routed_task`, routed-task questions/results pushed to the chat, inline buttons,
   `/approve /confirm /reject /requests /plan /intake`.
 
+- **LM Studio administration** (`app/scheduler/lmstudio_admin.py`, `config/lmstudio_admin.json`, guide `docs/guides/LMSTUDIO_ADMIN.md`) --
+  `lm_status`, `lm_check_updates`, `lm_engine_plan`, `lm_smoke_test`, `lm_engine_apply`, `lm_engine_rollback` for local and ssh hosts, with a
+  fresh-load verification and automatic restore of the previous engine.
+
 ### Changed
 - Role knowledge search ranks by matched words (about 60 percent of the query must match, not all) and understands Chinese
   terms; it reads the `content` unit schema as well as `core_meaning`.
