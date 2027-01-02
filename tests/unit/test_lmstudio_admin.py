@@ -15,7 +15,8 @@ llama.cpp-linux-x86_64-vulkan-avx2      2.65.0          2.91.0       update avai
 """
 CFG = {"hosts": {"h": {"transport": "local", "lms": "/bin/lms", "api_base": "http://x/v1", "key_var": "K_T",
                        "smoke": {"model_key": "tiny", "require_tool_call": True}}},
-       "engine_query": "llama.cpp", "command_timeout_seconds": 5, "update_timeout_seconds": 5, "smoke_timeout_seconds": 5}
+       "engine_query": "llama.cpp", "command_timeout_seconds": 5, "update_timeout_seconds": 5, "smoke_timeout_seconds": 5,
+       "install_settle_seconds": 0.3, "install_poll_seconds": 0.01}
 
 
 @pytest.fixture(autouse=True)
@@ -173,3 +174,29 @@ def test_answers_that_lms_writes_to_stderr_are_read():
     assert len(lm.check_updates(CFG, "h", run)["engines"]) == 2
     assert lm.parse_ps(lm._ok(lm.run_lms(CFG, "h", ["ps", "--json"], run=lambda c, **k: SimpleNamespace(
         returncode=0, stdout="", stderr="No models are currently loaded.")), "ps", "h")) == []
+
+
+def test_a_build_that_registers_a_moment_late_is_waited_for_but_a_missing_one_reverts():
+    class Late(Fake):
+        def __init__(self, delay):
+            super().__init__(); self.delay, self.ls_after_update = delay, 0
+        def __call__(self, cmd, **kw):
+            a = cmd[1:]
+            if a[:2] == ["runtime", "ls"] and self.new_installed:
+                self.ls_after_update += 1
+                if self.ls_after_update <= self.delay:
+                    shown, self.new_installed = self.engines(), True
+                    self.new_installed = False; out = self.engines(); self.new_installed = True
+                    return SimpleNamespace(returncode=0, stdout=out, stderr="")
+            return super().__call__(cmd, **kw)
+    assert lm.apply_engine_update(CFG, "h", Late(delay=3), chat=good_chat)["changed"]
+    with pytest.raises(lm.LmAdminError, match="is not installed after the update"):
+        lm.apply_engine_update(CFG, "h", Late(delay=10 ** 6), chat=good_chat)
+
+
+def test_a_newer_build_that_is_installed_but_not_selected_is_selected_without_downloading():
+    run = Fake(); run.new_installed = True          # 2.91.0 on disk, 2.65.0 still selected
+    plan = lm.plan_engine_update(CFG, "h", run)
+    assert plan["will_select"] == ["llama.cpp-linux-x86_64-vulkan-avx2@2.91.0"] and plan["needs_install"] == []
+    res = lm.apply_engine_update(CFG, "h", run, chat=good_chat)
+    assert res["changed"] and not [c for c in run.calls if c[:2] == ["runtime", "update"]]

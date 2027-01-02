@@ -229,13 +229,25 @@ def smoke_test(cfg: Dict[str, Any], host: str, run: Callable = subprocess.run,
     return result
 
 
+def _ver(v: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v))
+
+
 def plan_engine_update(cfg, host, run=subprocess.run) -> Dict[str, Any]:
-    """Read-only: what would be updated and what is selected now."""
+    """Read-only: what is selected, and which newer build of that engine family exists (installed or downloadable)."""
     upd = check_updates(cfg, host, run)
     eng = _engines(cfg, host, run)
+    will_select, needs_install = [], []
+    for sel in (e for e in eng if e["selected"]):
+        installed = [e["version"] for e in eng if e["name"] == sel["name"]]
+        avail = [u["available"] for u in upd["engines"] if u["name"] == sel["name"]]
+        target = max(installed + avail, key=_ver)
+        if _ver(target) > _ver(sel["version"]):
+            will_select.append(f"{sel['name']}@{target}")
+            if target not in installed:
+                needs_install.append(sel["name"])
     return {"host": host, "selected": _selected(eng), "updates_available": upd["updates_available"],
-            "will_select": [f"{u['name']}@{u['available']}" for u in upd["updates_available"]
-                            if any(s.startswith(u["name"] + "@") for s in _selected(eng))]}
+            "will_select": will_select, "needs_install": needs_install}
 
 
 def apply_engine_update(cfg, host, run=subprocess.run, chat=None) -> Dict[str, Any]:
@@ -251,14 +263,20 @@ def apply_engine_update(cfg, host, run=subprocess.run, chat=None) -> Dict[str, A
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "previous_selected": prev}))
     ledger_append("apply_start", host, previous=prev, will_select=plan["will_select"])
-    for alias in plan["will_select"]:     # only the engine family in use; the other families are not downloaded
-        family = alias.split("@")[0]
+    for family in plan["needs_install"]:     # only the engine family in use; the other families are not downloaded
         _ok(run_lms(cfg, host, ["runtime", "update", family, "--yes"],
                     timeout=int(cfg.get("update_timeout_seconds", 1800)), run=run), f"runtime update {family}", host)
-    after = _engines(cfg, host, run)
     for alias in plan["will_select"]:
-        if not any(e["alias"] == alias for e in after):
-            return _revert(cfg, host, prev, run, f"{alias} is not installed after the update")
+        # LM Studio registers a finished install a moment after `runtime update` returns (seen live: 2.91.0 was on
+        # disk seconds after the first, too-early read said it was absent). Wait for it, within a limit.
+        deadline = time.time() + float(cfg.get("install_settle_seconds", 60))
+        while True:
+            after = _engines(cfg, host, run)
+            if any(e["alias"] == alias for e in after):
+                break
+            if time.time() >= deadline:
+                return _revert(cfg, host, prev, run, f"{alias} is not installed after the update")
+            time.sleep(float(cfg.get("install_poll_seconds", 3)))
         _ok(run_lms(cfg, host, ["runtime", "select", alias], run=run), f"select {alias}", host)
     now = _selected(_engines(cfg, host, run))
     missing = [a for a in plan["will_select"] if a not in now]
