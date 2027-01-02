@@ -1,0 +1,25 @@
+{
+  "_comment": "LM Studio administration: hosts and verification settings. Defaults only; override per owner in ~/.memory/config/lmstudio_admin.json. No credentials here: api keys are named by env var (key_var).",
+  "hosts": {
+    "local": {
+      "transport": "local",
+      "lms": "~/.lmstudio/bin/lms",
+      "api_base": "http://127.0.0.1:8080/v1",
+      "key_var": "LMSTUDIO_API_KEY",
+      "smoke": {"model_key": "granite-4.1-8b", "context_length": 8192, "require_tool_call": true, "min_free_gpu_gb_margin": 4}
+    },
+    "evo-x3": {
+      "transport": "ssh",
+      "ssh_target": "gui-admin@100.65.157.37",
+      "identity_file": "~/.ssh/id_evoai_ssh",
+      "lms": "C:\\Users\\gui-admin\\.lmstudio\\bin\\lms.exe",
+      "api_base": "http://100.65.157.37:8080/v1",
+      "key_var": "EVO_LMSTUDIO_API_KEY",
+      "smoke": {"model_key": "", "context_length": 8192, "require_tool_call": true}
+    }
+  },
+  "engine_query": "llama.cpp",
+  "command_timeout_seconds": 120,
+  "update_timeout_seconds": 1800,
+  "smoke_timeout_seconds": 240
+}

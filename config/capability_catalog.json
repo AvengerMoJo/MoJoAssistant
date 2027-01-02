@@ -409,6 +409,36 @@
       "category": "orchestration",
       "danger_level": "low",
       "description": "Submit the plan for an owner request (planning tasks only). The plan is validated at once; a rejected plan comes back with the reason so it can be fixed."
+    },
+    "lm_status": {
+      "category": "orchestration",
+      "danger_level": "low",
+      "description": "Read the LM Studio state of a host (local or evo-x3): CLI version, server, loaded models, installed and selected engines, hardware survey. Read-only."
+    },
+    "lm_check_updates": {
+      "category": "orchestration",
+      "danger_level": "low",
+      "description": "List the LM Studio runtime engines on a host with the installed and newest available version. Read-only."
+    },
+    "lm_engine_plan": {
+      "category": "orchestration",
+      "danger_level": "low",
+      "description": "Read-only plan for an engine update on a host: what is selected now and which new build would be installed and selected. Call this before lm_engine_apply and show it to the owner."
+    },
+    "lm_smoke_test": {
+      "category": "exec",
+      "danger_level": "medium",
+      "description": "Load the host's small smoke-test model under the selected engine, run one chat and one tool call, and unload it. Uses GPU memory for a minute."
+    },
+    "lm_engine_apply": {
+      "category": "exec",
+      "danger_level": "high",
+      "description": "Install the newest LM Studio engine for the selected engine family on a host, select it, verify with a fresh-load smoke test, and restore the previous selection automatically if verification fails. Loaded models keep running on the old engine until reloaded. Needs the owner's approval of the plan first."
+    },
+    "lm_engine_rollback": {
+      "category": "exec",
+      "danger_level": "high",
+      "description": "Restore the engine selection recorded before the last lm_engine_apply on a host and verify it with the smoke test."
     }
   }
 }

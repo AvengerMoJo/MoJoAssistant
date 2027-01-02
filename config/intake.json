@@ -90,7 +90,10 @@
         "ask_user",
         "submit_plan",
         "sandbox_status",
-        "coding_job_status"
+        "coding_job_status",
+        "lm_status",
+        "lm_check_updates",
+        "lm_engine_plan"
       ],
       "_comment": "L0 is an allowlist: only these read-only tools run. Danger levels alone rate several writes as low."
     },

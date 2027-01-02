@@ -562,6 +562,60 @@ class CapabilityRegistry:
                 }, "required": ["project_id"]},
             ),
             CapabilityDefinition(
+                name="lm_status",
+                description=("Read the LM Studio state of a host (local or evo-x3): CLI version, server, loaded models, installed and selected engines, hardware survey. Read-only."),
+                danger_level="low",
+                category="orchestration",
+                parameters={"type": "object", "properties": {
+                    "host": {"type": "string", "description": "Host name from config lmstudio_admin hosts, e.g. local or evo-x3"},
+                }, "required": ["host"]},
+            ),
+            CapabilityDefinition(
+                name="lm_check_updates",
+                description=("List the LM Studio runtime engines on a host with the installed and newest available version. Read-only."),
+                danger_level="low",
+                category="orchestration",
+                parameters={"type": "object", "properties": {
+                    "host": {"type": "string", "description": "Host name from config lmstudio_admin hosts, e.g. local or evo-x3"},
+                }, "required": ["host"]},
+            ),
+            CapabilityDefinition(
+                name="lm_engine_plan",
+                description=("Read-only plan for an engine update on a host: what is selected now and which new build would be installed and selected. Call this before lm_engine_apply and show it to the owner."),
+                danger_level="low",
+                category="orchestration",
+                parameters={"type": "object", "properties": {
+                    "host": {"type": "string", "description": "Host name from config lmstudio_admin hosts, e.g. local or evo-x3"},
+                }, "required": ["host"]},
+            ),
+            CapabilityDefinition(
+                name="lm_smoke_test",
+                description=("Load the host's small smoke-test model under the selected engine, run one chat and one tool call, and unload it. Uses GPU memory for a minute."),
+                danger_level="medium",
+                category="exec",
+                parameters={"type": "object", "properties": {
+                    "host": {"type": "string", "description": "Host name from config lmstudio_admin hosts, e.g. local or evo-x3"},
+                }, "required": ["host"]},
+            ),
+            CapabilityDefinition(
+                name="lm_engine_apply",
+                description=("Install the newest LM Studio engine for the selected engine family on a host, select it, verify with a fresh-load smoke test, and restore the previous selection automatically if verification fails. Loaded models keep running on the old engine until reloaded. Needs the owner's approval of the plan first."),
+                danger_level="high",
+                category="exec",
+                parameters={"type": "object", "properties": {
+                    "host": {"type": "string", "description": "Host name from config lmstudio_admin hosts, e.g. local or evo-x3"},
+                }, "required": ["host"]},
+            ),
+            CapabilityDefinition(
+                name="lm_engine_rollback",
+                description=("Restore the engine selection recorded before the last lm_engine_apply on a host and verify it with the smoke test."),
+                danger_level="high",
+                category="exec",
+                parameters={"type": "object", "properties": {
+                    "host": {"type": "string", "description": "Host name from config lmstudio_admin hosts, e.g. local or evo-x3"},
+                }, "required": ["host"]},
+            ),
+            CapabilityDefinition(
                 name="submit_plan",
                 description=(
                     "Submit the plan for the owner request you are planning (planning tasks only). Give a one-sentence "
@@ -1007,6 +1061,18 @@ class CapabilityRegistry:
                     return await self._project_archive(args)
                 elif name == "dispatch_subtask":
                     return await self._dispatch_subtask(args)
+                elif name == "lm_status":
+                    return await self._lm_admin("lm_status", args)
+                elif name == "lm_check_updates":
+                    return await self._lm_admin("lm_check_updates", args)
+                elif name == "lm_engine_plan":
+                    return await self._lm_admin("lm_engine_plan", args)
+                elif name == "lm_smoke_test":
+                    return await self._lm_admin("lm_smoke_test", args)
+                elif name == "lm_engine_apply":
+                    return await self._lm_admin("lm_engine_apply", args)
+                elif name == "lm_engine_rollback":
+                    return await self._lm_admin("lm_engine_rollback", args)
                 elif name == "submit_plan":
                     return self._submit_plan(args)
                 elif name == "reason_tree_audit":
@@ -1281,6 +1347,20 @@ class CapabilityRegistry:
             return {"success": True, "task_id": task_id, "report": report}
         except Exception as e:
             return {"success": False, "error": f"Failed to read task report: {e}"}
+
+    async def _lm_admin(self, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Dispatch an lm_* tool to app.scheduler.lmstudio_admin (blocking work runs in a thread)."""
+        import asyncio
+        from app.scheduler import lmstudio_admin as lm
+        host = str(args.get("host") or "").strip()
+        ops = {"lm_status": lm.status, "lm_check_updates": lm.check_updates, "lm_engine_plan": lm.plan_engine_update,
+               "lm_smoke_test": lm.smoke_test, "lm_engine_apply": lm.apply_engine_update, "lm_engine_rollback": lm.rollback}
+        try:
+            cfg = lm.load_config()
+            result = await asyncio.to_thread(ops[tool], cfg, host)
+            return {"success": True, **result}
+        except lm.LmAdminError as exc:
+            return {"success": False, "error": str(exc)}
 
     def _submit_plan(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """Planner tool: validate the plan now and attach it to the request. Only a planning task of an open request."""
